@@ -2499,6 +2499,7 @@ function renderMenu() {
     ${summaryCard}
     ${nextMonthCard(balance)}
     ${roundupCard()}
+    ${cashHomeCard()}
     <button type="button" class="primary wide menu-add" id="m-add">＋ Ajouter une dépense ou une rentrée</button>
     <div class="tiles">${tiles.map(([go, icon, title, text, color]) => `
       <button type="button" class="tile t-${color}" data-go="${go}">
@@ -2597,16 +2598,52 @@ function cashState() {
   return { c, start, retraits, moves, ops, inWallet };
 }
 
-function renderCash() {
-  const { c, start, retraits, moves, ops, inWallet } = cashState();
+/** Dépenses en espèces du mois civil en cours, par sous-catégorie, et budgets (onglet Espèces + case de l'accueil). */
+function cashMonth(c = cashData()) {
   const ym = todayIso().slice(0, 7);
-  const monthOut = retraits.filter((e) => e.due.startsWith(ym)).reduce((s, e) => s + e.amount, 0);
   const spentMonth = cashMoves(`${ym}-01`, monthShift(`${ym}-01`, 1)).filter((e) => e.row.kind !== 'Revenu');
   const monthSpent = spentMonth.reduce((s, e) => s + e.amount, 0);
   const bySub = new Map();
   for (const e of spentMonth) { const sub = subOf(e.row); const k = sub ? sub.id : ''; bySub.set(k, (bySub.get(k) || 0) + e.amount); }
   const subName = (id) => { const x = c.subs.find((s) => s.id === id); return x ? x.name : 'Sans sous-catégorie'; };
   const keys = [...new Set([...c.subs.map((s) => s.id).filter((id) => bySub.has(id) || c.budgets[id]), ...bySub.keys()])];
+  const budgetTotal = Object.entries(c.budgets).filter(([id]) => c.subs.some((s) => s.id === id)).reduce((s, [, v]) => s + v, 0);
+  return { spentMonth, monthSpent, bySub, keys, budgetTotal, subName };
+}
+/** Case « Espèces » de l'accueil : reste du budget espèces du mois et reste par sous-catégorie ; touche → onglet Espèces. */
+function cashHomeCard() {
+  if (!cashCategory()) return '';
+  const c = cashData();
+  const { monthSpent, bySub, budgetTotal, subName } = cashMonth(c);
+  if (!budgetTotal && !c.start) return '';
+  const wallet = cashState().inWallet;
+  if (!budgetTotal) {
+    return `<button type="button" class="roundup-card cash-card" data-go="cash">
+      <span class="ru-ico">💶</span>
+      <span class="ru-body"><small>Espèces · dans ton porte-monnaie</small>
+        <b style="color:var(${wallet >= 0 ? '--green' : '--red'})">${euro(wallet)}</b>
+        <em>Dépensé ce mois-ci : ${euro(monthSpent)} · touche pour le détail ›</em></span>
+    </button>`;
+  }
+  const rest = budgetTotal - monthSpent;
+  const subs = c.subs.filter((s) => c.budgets[s.id]).map((s) => {
+    const r = c.budgets[s.id] - (bySub.get(s.id) || 0);
+    return `<span class="${r < 0 ? 'over' : ''}">${esc(subName(s.id))} <b>${r < 0 ? `dépassé de ${euro(-r)}` : euro(r)}</b></span>`;
+  }).join('');
+  return `<button type="button" class="roundup-card cash-card" data-go="cash">
+      <span class="ru-ico">💶</span>
+      <span class="ru-body"><small>Espèces · ${MONTHS[new Date().getMonth()]}</small>
+        <b style="color:var(${rest >= 0 ? '--green' : '--red'})">${rest >= 0 ? `Il te reste ${euro(rest)}` : `Dépassé de ${euro(-rest)}`}</b>
+        <span class="cash-rests">${subs}</span>
+        <em>Porte-monnaie : ${euro(wallet)} · touche pour le détail ›</em></span>
+    </button>`;
+}
+
+function renderCash() {
+  const { c, start, retraits, moves, ops, inWallet } = cashState();
+  const ym = todayIso().slice(0, 7);
+  const monthOut = retraits.filter((e) => e.due.startsWith(ym)).reduce((s, e) => s + e.amount, 0);
+  const { monthSpent, bySub, keys, budgetTotal, subName } = cashMonth(c);
   const lines = keys.map((id) => {
     const spent = bySub.get(id) || 0, budget = c.budgets[id] || 0;
     const ratio = budget ? spent / budget : monthSpent ? spent / monthSpent : 0;
@@ -2615,7 +2652,6 @@ function renderCash() {
       <span class="bar"><i style="width:${Math.min(100, Math.round(ratio * 100))}%"></i></span>
       <b>${euro(spent)}${budget ? `<small> / ${euro(budget)}</small>` : ''}${budget ? `<em class="rest">${over ? `dépassé de ${euro(spent - budget)}` : `reste ${euro(budget - spent)}`}</em>` : ''}</b></div>`;
   }).join('');
-  const budgetTotal = Object.entries(c.budgets).filter(([id]) => c.subs.some((s) => s.id === id)).reduce((s, [, v]) => s + v, 0);
   const history = [
     ...retraits.map((e) => ({ date: e.due, html: `<button type="button" class="row" data-item="${e.row.id}" data-due="${e.due}">
         ${catIcon(e.row.category)}<span class="body"><span class="title">${esc(e.row.title)}</span><span class="sub">Retrait${e.row.id < 0 ? ' fixe' : e.due < start ? ' ancien' : ''} · ${frDate(e.due)}</span></span>
