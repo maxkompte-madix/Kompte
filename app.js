@@ -2613,7 +2613,7 @@ function renderCash() {
     const over = budget && spent > budget;
     return `<div class="cash-split${over ? ' over' : ''}"><span>${esc(subName(id))}</span>
       <span class="bar"><i style="width:${Math.min(100, Math.round(ratio * 100))}%"></i></span>
-      <b>${euro(spent)}${budget ? `<small> / ${euro(budget)}</small>` : ''}</b></div>`;
+      <b>${euro(spent)}${budget ? `<small> / ${euro(budget)}</small>` : ''}${budget ? `<em class="rest">${over ? `dépassé de ${euro(spent - budget)}` : `reste ${euro(budget - spent)}`}</em>` : ''}</b></div>`;
   }).join('');
   const budgetTotal = Object.entries(c.budgets).filter(([id]) => c.subs.some((s) => s.id === id)).reduce((s, [, v]) => s + v, 0);
   const history = [

@@ -719,6 +719,8 @@ textarea.input { resize: vertical; font: inherit; font-size: 16px; line-height: 
 .cash-split b small { color: var(--muted); font-weight: 400; }
 .cash-split.over .bar i { background: var(--red); }
 .cash-split.over b { color: var(--red); }
+.cash-split b .rest { display: block; text-align: right; font-style: normal; font-weight: 400; font-size: 12px; color: var(--green); margin-top: 2px; }
+.cash-split.over b .rest { color: var(--red); }
 .cash-row { opacity: .85; }
 .muted-s { font-size: 12px; font-weight: 400; color: var(--muted); }
 .cash-split b small { color: var(--muted); font-weight: 400; }
