@@ -2598,23 +2598,25 @@ function cashState() {
   return { c, start, retraits, moves, ops, inWallet };
 }
 
-/** Dépenses en espèces du mois civil en cours, par sous-catégorie, et budgets (onglet Espèces + case de l'accueil). */
+/** Dépenses en espèces du mois Kompte en cours (début du mois du compte, ex. 27 → 26), par sous-catégorie, et budgets
+ *  (onglet Espèces + case de l'accueil). */
 function cashMonth(c = cashData()) {
-  const ym = todayIso().slice(0, 7);
-  const spentMonth = cashMoves(`${ym}-01`, monthShift(`${ym}-01`, 1)).filter((e) => e.row.kind !== 'Revenu');
+  const ym = currentMonth();
+  const [from, to] = monthPeriod(ym);
+  const spentMonth = cashMoves(from, to).filter((e) => e.row.kind !== 'Revenu');
   const monthSpent = spentMonth.reduce((s, e) => s + e.amount, 0);
   const bySub = new Map();
   for (const e of spentMonth) { const sub = subOf(e.row); const k = sub ? sub.id : ''; bySub.set(k, (bySub.get(k) || 0) + e.amount); }
   const subName = (id) => { const x = c.subs.find((s) => s.id === id); return x ? x.name : 'Sans sous-catégorie'; };
   const keys = [...new Set([...c.subs.map((s) => s.id).filter((id) => bySub.has(id) || c.budgets[id]), ...bySub.keys()])];
   const budgetTotal = Object.entries(c.budgets).filter(([id]) => c.subs.some((s) => s.id === id)).reduce((s, [, v]) => s + v, 0);
-  return { spentMonth, monthSpent, bySub, keys, budgetTotal, subName };
+  return { ym, from, to, spentMonth, monthSpent, bySub, keys, budgetTotal, subName };
 }
 /** Case « Espèces » de l'accueil : reste du budget espèces du mois et reste par sous-catégorie ; touche → onglet Espèces. */
 function cashHomeCard() {
   if (!cashCategory()) return '';
   const c = cashData();
-  const { monthSpent, bySub, budgetTotal, subName } = cashMonth(c);
+  const { ym, monthSpent, bySub, budgetTotal, subName } = cashMonth(c);
   if (!budgetTotal && !c.start) return '';
   const wallet = cashState().inWallet;
   if (!budgetTotal) {
@@ -2632,7 +2634,7 @@ function cashHomeCard() {
   }).join('');
   return `<button type="button" class="roundup-card cash-card" data-go="cash">
       <span class="ru-ico">💶</span>
-      <span class="ru-body"><small>Espèces · ${MONTHS[new Date().getMonth()]}</small>
+      <span class="ru-body"><small>Espèces · ${MONTHS[+ym.slice(5, 7) - 1]}</small>
         <b style="color:var(${rest >= 0 ? '--green' : '--red'})">${rest >= 0 ? `Il te reste ${euro(rest)}` : `Dépassé de ${euro(-rest)}`}</b>
         <span class="cash-rests">${subs}</span>
         <em>Porte-monnaie : ${euro(wallet)} · touche pour le détail ›</em></span>
@@ -2641,9 +2643,8 @@ function cashHomeCard() {
 
 function renderCash() {
   const { c, start, retraits, moves, ops, inWallet } = cashState();
-  const ym = todayIso().slice(0, 7);
-  const monthOut = retraits.filter((e) => e.due.startsWith(ym)).reduce((s, e) => s + e.amount, 0);
-  const { monthSpent, bySub, keys, budgetTotal, subName } = cashMonth(c);
+  const { ym, from, to, monthSpent, bySub, keys, budgetTotal, subName } = cashMonth(c);
+  const monthOut = retraits.filter((e) => e.due >= from && e.due < to).reduce((s, e) => s + e.amount, 0);
   const lines = keys.map((id) => {
     const spent = bySub.get(id) || 0, budget = c.budgets[id] || 0;
     const ratio = budget ? spent / budget : monthSpent ? spent / monthSpent : 0;
@@ -2685,6 +2686,7 @@ function renderCash() {
         ${budgetTotal ? `<span class="carry">Budget : ${euro(budgetTotal)}</span>` : ''}</div>
     </div>
     <h2>Budgets et dépenses du mois</h2>
+    <p class="note cash-period">${monthLabel(ym)} : du ${frDate(from)} au ${frDate(addDays(to, -1))}</p>
     ${lines || '<p class="empty">Aucune dépense en espèces ce mois-ci.</p>'}
     <div class="cash-btns">
       <button type="button" class="secondary" id="c-budgets">🎯 Budgets espèces</button>
