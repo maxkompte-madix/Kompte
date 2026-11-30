@@ -44,6 +44,8 @@ const state = {
   cats: [],         // catégories choisies dans le filtre des transactions
   catsOpen: false,
   cardOnly: false,  // Opérations : seulement les achats de la carte à débit différé, par relevé
+  opsFuture: false, // Opérations : montrer aussi les opérations à venir (par défaut : seulement celles déjà passées)
+  opsAsc: false,    // Opérations : ordre des dates (false : plus récentes d'abord)
   loading: false,
   syncError: false,
   email: '',
@@ -455,7 +457,7 @@ function themeHello(theme, evening) {
 const PAGES = {
   menu: { label: 'Accueil' },
   dashboard: { label: 'Mon mois', help: 'Ton mois en un coup d’œil. Touche une case pour voir le détail, ‹ › pour changer de mois, + pour ajouter une dépense.' },
-  transactions: { label: 'Opérations', help: 'Toutes les dépenses et rentrées du mois. Touche une ligne pour la modifier ; cherche un mot ou filtre par catégorie.' },
+  transactions: { label: 'Opérations', help: 'Les dépenses et rentrées déjà passées du mois (📅 À venir pour voir les suivantes). Touche une ligne pour la modifier ; cherche un mot, filtre par catégorie ou change l’ordre des dates.' },
   fixed: { label: 'Montants fixes', help: 'Ce qui revient chaque mois (salaire, loyer, abonnements…). Touche une ligne pour la modifier, changer un seul mois ou l’arrêter.' },
   savings: { label: 'Épargne', help: 'Tes comptes d’épargne. « + Verser » ou « − Retirer » pour bouger de l’argent ; les poches le répartissent par projet.' },
   cash: { label: 'Suivi des espèces', help: 'Un retrait = une dépense « Retrait » (comptée dans ton mois). Ce que tu paies en liquide = catégorie « En espèce » : hors solde, ça baisse seulement ton porte-monnaie.' },
@@ -3351,9 +3353,13 @@ function renderTransactions() {
   state.cats = state.cats.filter((n) => names.includes(n));
   const chosen = state.cats;
   const needle = state.query.toLowerCase();
-  const shown = events.filter((e) => (!chosen.length || chosen.includes(e.row.category))
+  const today = todayIso();
+  const matching = events.filter((e) => (!chosen.length || chosen.includes(e.row.category))
     && (!needle || e.row.title.toLowerCase().includes(needle)
     || e.row.category.toLowerCase().includes(needle) || amountText(e.amount).includes(needle.replace('.', ','))));
+  // Par défaut : seulement les opérations déjà passées (date ≤ aujourd'hui) ; « À venir » montre les autres.
+  const futureCount = matching.filter((e) => e.due > today).length;
+  const shown = opsOrder(state.opsFuture ? matching : matching.filter((e) => e.due <= today));
   const income = shown.reduce((sum, e) => sum + (e.row.kind === 'Revenu' ? e.amount : 0), 0);
   const out = shown.reduce((sum, e) => sum + (e.row.kind === 'Revenu' ? 0 : e.amount), 0);
   const filterLabel = !chosen.length ? 'Catégories : toutes'
@@ -3409,9 +3415,23 @@ function renderTransactions() {
       ${cardConf(state.compte) ? `<button type="button" class="filter-btn${cardMode ? ' on' : ''}" id="card-only">💳 Carte</button>` : ''}
     </div>
     ${filterGrid}
+    ${cardMode ? '' : `<div class="filter-bar ops-bar">
+      <button type="button" class="filter-btn" id="ops-sort">${state.opsAsc ? '↑ Plus anciennes d’abord' : '↓ Plus récentes d’abord'}</button>
+      ${futureCount || state.opsFuture ? `<button type="button" class="filter-btn${state.opsFuture ? ' on' : ''}" id="ops-future">📅 À venir${futureCount ? ` (${futureCount})` : ''}</button>` : ''}
+    </div>`}
     ${cardMode ? cardStatementsHtml(statements)
-    : `<div class="list">${rows || `<p class="empty">${state.query || chosen.length ? 'Aucune opération trouvée.' : 'Aucune opération ce mois-ci.'}</p>`}</div>
+    : `<div class="list">${rows || `<p class="empty">${state.query || chosen.length ? 'Aucune opération trouvée.'
+      : futureCount && !state.opsFuture ? `Aucune opération passée. ${futureCount} à venir : touche « 📅 À venir ».` : 'Aucune opération ce mois-ci.'}</p>`}</div>
     ${cashRowsOfMonth(ym)}`}`;
+}
+/** Trie des opérations par date selon le choix de l'onglet Opérations (occurrences() les rend des plus récentes aux plus anciennes). */
+/** Ouvre un onglet ; arriver sur Opérations remet le mois Kompte en cours et cache les opérations à venir. */
+function openTab(name) {
+  if (name === 'transactions' && state.tab !== 'transactions') { state.selected = currentMonth(); state.opsFuture = false; }
+  state.tab = name; window.scrollTo(0, 0); render();
+}
+function opsOrder(list) {
+  return state.opsAsc ? [...list].reverse() : list;
 }
 /** Achats de la carte à débit différé regroupés par relevé (= card_statements du PC) : relevés dont un achat ou le
     prélèvement tombe dans la période du mois, avec tous leurs achats. [{start, end, debit, rows: [e], total}]. */
@@ -3450,7 +3470,9 @@ function cardStatementsHtml(list) {
 }
 /** Dépenses « En espèce » du mois, hors totaux (le retrait y compte déjà). */
 function cashRowsOfMonth(ym) {
-  const list = occurrences(...monthPeriod(ym), true).filter((e) => isCashCat(e.row.category));
+  const today = todayIso();
+  const list = opsOrder(occurrences(...monthPeriod(ym), true)
+    .filter((e) => isCashCat(e.row.category) && (state.opsFuture || e.due <= today)));
   if (!list.length) return '';
   return `<h2>Payé en espèces <small class="muted-s">(hors solde)</small></h2><div class="list">${list.map((e) => {
     const plus = e.row.kind === 'Revenu', sub = subOf(e.row);
@@ -4430,7 +4452,7 @@ document.addEventListener('click', async (event) => {
   const t = event.target;
   if (t.closest('[data-close]')) { closeSheet(); return; }
   const tab = t.closest('#tabs button');
-  if (tab) { state.tab = tab.dataset.tab; window.scrollTo(0, 0); render(); return; }
+  if (tab) { openTab(tab.dataset.tab); return; }
   if (t.closest('#home')) {
     if (state.compte === null) return;
     state.tab = 'menu'; window.scrollTo(0, 0); render(); return;
@@ -4445,7 +4467,7 @@ document.addEventListener('click', async (event) => {
     if (target === 'sheet:spending') { state.selected = currentMonth(); spendingSheet(true); return; }
     if (target === 'sheet:notes') { notesSheet(); return; }
     if (target === 'switch') { openCompte(null); render(); return; }
-    state.tab = target; window.scrollTo(0, 0); render(); return;
+    openTab(target); return;
   }
   const themePick = t.closest('[data-theme-pick]');
   if (themePick) { setPref('theme', themePick.dataset.themePick); applyTheme(); render(); return; }
@@ -4501,6 +4523,8 @@ document.addEventListener('click', async (event) => {
   if (t.closest('#cat-filter')) { state.catsOpen = !state.catsOpen; render(); return; }
   if (t.closest('#cat-reset')) { state.cats = []; render(); return; }
   if (t.closest('#card-only')) { state.cardOnly = !state.cardOnly; render(); return; }
+  if (t.closest('#ops-sort')) { state.opsAsc = !state.opsAsc; render(); return; }
+  if (t.closest('#ops-future')) { state.opsFuture = !state.opsFuture; render(); return; }
   const filterCat = t.closest('[data-filter-cat]');
   if (filterCat) {
     const name = filterCat.dataset.filterCat;
