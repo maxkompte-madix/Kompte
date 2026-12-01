@@ -461,7 +461,7 @@ const PAGES = {
   fixed: { label: 'Montants fixes', help: 'Ce qui revient chaque mois (salaire, loyer, abonnements…). Touche une ligne pour la modifier, changer un seul mois ou l’arrêter.' },
   savings: { label: 'Épargne', help: 'Tes comptes d’épargne. « + Verser » ou « − Retirer » pour bouger de l’argent ; les poches le répartissent par projet.' },
   cash: { label: 'Suivi des espèces', help: 'Un retrait = une dépense « Retrait » (comptée dans ton mois). Ce que tu paies en liquide = catégorie « En espèce » : hors solde, ça baisse seulement ton porte-monnaie.' },
-  check: { label: 'Vérifier', help: 'Recopie le solde de ta banque (et l’en-cours de la carte) pour savoir où en sera le compte à la fin du mois. Ou importe les relevés (compte et carte, OFX, CSV ou QIF) : Kompte montre ce qui manque. Rien n’est enregistré.' },
+  check: { label: 'Vérifier', help: 'Recopie le solde de ta banque (et l’en-cours de la carte) pour savoir où en sera le compte à la fin du mois. Ou importe les relevés (compte et carte, OFX, CSV ou QIF) : Kompte montre ce qui manque ; une opération pas encore passée à la banque se classe « ⏳ Pas encore prélevé ». Rien n’est enregistré.' },
   account: { label: 'Réglages', help: 'Les choix « Sur ce téléphone » ne changent que ce téléphone ; les autres sont partagés avec le PC.' },
 };
 const view = $('#view');
@@ -1547,7 +1547,18 @@ async function saveFile(file) {
 // ------------------------------------------------- vérification avec la banque
 // Lecture d'un relevé téléchargé sur le site de la banque (OFX, QIF ou CSV), puis rapprochement automatique
 // avec les opérations de Kompte : même montant, dates à 4 jours près. Rien n'est enregistré par l'import.
-const checkState = { compte: null, files: [], error: '', bank: '', card: '' };
+const checkState = { compte: null, files: [], error: '', bank: '', card: '', notYet: {} };
+/** Clé d'une ligne de Kompte dans Vérifier (= check_key du PC) : total carte « card|date », sinon « id|date ». */
+const checkKey = (l) => (l.card ? `card|${l.date}` : `${l.row.id}|${l.date}`);
+/** Lignes classées « pas encore passé à la banque » (= not_yet_lines du PC) : déjà passées pour Kompte (date ≤ aujourd'hui). */
+function notYetLines() {
+  const today = todayIso();
+  return Object.values(checkState.notYet).filter((l) => l.date <= today).sort(byBankDate);
+}
+/** Somme signée des lignes « pas encore passé » datées au plus tard ce jour-là (dépense : négatif). */
+function notYetSum(day = todayIso()) {
+  return notYetLines().filter((l) => l.date <= day).reduce((t, l) => t + l.cents, 0);
+}
 
 /** Texte d'un fichier : UTF-8, sinon Windows-1252 (cas courant des banques françaises). */
 async function readBankFile(file) {
@@ -1771,8 +1782,13 @@ function matchBank(ops, cardOps = []) {
     }
     lines.push(...Object.values(cards));
     const p = pairBank(ops, lines);
+    const left = [...p.free].map((i) => lines[i]).filter((l) => l.date >= from && l.date <= to).sort(byBankDate);
+    // Retrouvée à la banque entre-temps : la marque « pas encore passé » ne sert plus.
+    const found = new Set([...p.matched, ...p.amountDiff].map((m) => checkKey(m.kompte)));
+    for (const key of Object.keys(checkState.notYet)) if (found.has(key)) delete checkState.notYet[key];
     result.account = { from, to, matched: p.matched, amountDiff: p.amountDiff, bankOnly: p.bankOnly,
-      kompteOnly: [...p.free].map((i) => lines[i]).filter((l) => l.date >= from && l.date <= to).sort(byBankDate) };
+      kompteOnly: left.filter((l) => !checkState.notYet[checkKey(l)]),
+      notYet: left.filter((l) => checkState.notYet[checkKey(l)]) };
   }
   return result;
 }
@@ -1798,12 +1814,13 @@ function bankProjection(bank, card = null) {
   }
   const cardIn = pending.filter(([d]) => d < periodEnd).reduce((s, [, v]) => s + v, 0);
   const cardAfter = pending.filter(([d, v]) => d >= periodEnd && v);
-  const end = bank + plannedIn - plannedOut + cardIn;
+  const notYet = notYetSum(today); // passé pour Kompte, pas encore à la banque : encore à venir pour elle
+  const end = bank + plannedIn - plannedOut + cardIn + notYet;
   const balance = getBalance();
   const kompteEnd = balance === null ? null
     : balance + plannedIn - plannedOut + pendingByDate().filter(([d]) => d < periodEnd).reduce((s, [, v]) => s + v, 0);
-  return { day: addDays(periodEnd, -1), end, bank, plannedIn, plannedOut, cardIn, cardAfter, kompteEnd,
-           kompteBalance: balance, gapBalance: balance === null ? null : bank - balance, gapCard, cardKompte };
+  return { day: addDays(periodEnd, -1), end, bank, plannedIn, plannedOut, cardIn, cardAfter, kompteEnd, notYet,
+           kompteBalance: balance, gapBalance: balance === null ? null : bank - (balance - notYet), gapCard, cardKompte };
 }
 
 function checkLine(date, label, cents, extra = '') {
@@ -1824,6 +1841,10 @@ function projectionHtml() {
   const p = bankProjection(bank, card);
   const detail = [`Solde à la banque aujourd’hui : ${euro(p.bank)}`];
   if (p.plannedIn || p.plannedOut) detail.push(`Prévu dans Kompte d’ici là : +${euro(p.plannedIn)} de revenus, −${euro(p.plannedOut)} de dépenses`);
+  if (p.notYet) {
+    const n = notYetLines().length;
+    detail.push(`Pas encore passé à la banque (${n} opération${n > 1 ? 's' : ''}) : ${signedEuro(p.notYet)}`);
+  }
   if (p.cardIn) detail.push(`Carte à débit différé prélevée avant : ${signedEuro(p.cardIn)}`);
   for (const [d, v] of p.cardAfter) detail.push(`Puis carte prélevée le ${frDate(d)} : ${signedEuro(v)} → ${euro(p.end + v)} (avant les opérations du nouveau mois)`);
   let cardLine = '';
@@ -1841,7 +1862,7 @@ function projectionHtml() {
     if (!gap) compare = '<p class="hint"><b style="color:var(--green)">✔ Kompte prévoit exactement la même chose.</b></p>';
     else {
       const hints = [];
-      if (p.gapBalance) hints.push(`Solde du jour : la banque affiche ${euro(p.bank)}, Kompte ${euro(p.kompteBalance)} (${signedEuro(p.gapBalance)}). `
+      if (p.gapBalance) hints.push(`Solde du jour : la banque affiche ${euro(p.bank)}, Kompte ${euro(p.kompteBalance - p.notYet)}${p.notYet ? ' (sans ce qui n’est pas encore passé)' : ''} (${signedEuro(p.gapBalance)}). `
         + (p.gapBalance < 0 ? 'Une dépense manque peut-être dans Kompte.' : 'Un revenu manque peut-être, ou une dépense a été notée en trop.'));
       if (p.gapCard) hints.push(`En-cours carte : ${signedEuro(p.gapCard)} (voir ci-dessus).`);
       hints.push('Importe les relevés ci-dessous pour retrouver l’opération.');
@@ -1884,6 +1905,13 @@ function kompteLine(l, extra) {
     ? `<button type="button" class="row" data-item="${l.row.id}" data-due="${l.date}"><span class="body"><span class="title">${esc(l.label)}</span><span class="sub">${frDate(l.date)}${extra}</span></span>${amount}</button>`
     : checkLine(l.date, l.label, l.cents, extra);
 }
+/** Ligne de Kompte avec un bouton (Vérifier) : ouvrable si c'est une transaction ou un montant fixe. */
+function checkRow(l, extra, button) {
+  const amount = `<span class="amount ${l.cents >= 0 ? 'plus' : 'minus'}">${l.cents >= 0 ? '+' : ''}${euro(l.cents)}</span>`;
+  const body = `<span class="body"><span class="title">${esc(l.label)}</span><span class="sub">${frDate(l.date)}${extra}</span></span>`;
+  const open = l.row && l.row.id > 0 ? ` data-item="${l.row.id}" data-due="${l.date}"` : '';
+  return `<div class="row${open ? '' : ' static'}"${open}>${body}${amount}${button}</div>`;
+}
 function checkSection(r, kind, cardOps = []) {
   const card = kind === 'card';
   const n = r.matched.length + (r.unmarked ? r.unmarked.length : 0);
@@ -1893,7 +1921,7 @@ function checkSection(r, kind, cardOps = []) {
   if (!card && files.length && getBalance() !== null) {
     const bal = files.map((f) => f.balance).sort((a, b) => ((a.date || '') < (b.date || '') ? 1 : -1))[0];
     const day = bal.date || todayIso();
-    const gap = bal.cents - balanceAt(day);
+    const gap = bal.cents - (balanceAt(day) - notYetSum(day));
     gapLine = `<span class="${gap ? 'bad' : 'good'}">${gap ? `Écart de solde au ${frDate(day)} : ${gap > 0 ? '+' : ''}${euro(gap)}` : 'Solde identique à la banque ✔'}</span>`;
   }
   const cycles = card ? cardCycleTotals(cardOps).map(([d, bank, kompte]) => {
@@ -1908,6 +1936,7 @@ function checkSection(r, kind, cardOps = []) {
         ${r.amountDiff.length ? `<span class="warn">≠ ${r.amountDiff.length} avec un montant différent</span>` : ''}
         <span class="${r.bankOnly.length ? 'warn' : ''}">➕ ${r.bankOnly.length} à la banque, pas dans Kompte</span>
         <span class="${r.kompteOnly.length ? 'warn' : ''}">⚠ ${r.kompteOnly.length} dans Kompte, pas à la banque</span>
+        ${r.notYet && r.notYet.length ? `<span>⏳ ${r.notYet.length} pas encore passée${r.notYet.length > 1 ? 's' : ''} à la banque (${signedEuro(r.notYet.reduce((t, l) => t + l.cents, 0))})</span>` : ''}
         ${r.unmarked && r.unmarked.length ? `<span class="warn">💳 ${r.unmarked.length} payée${r.unmarked.length > 1 ? 's' : ''} par carte, pas cochée « carte » dans Kompte</span>` : ''}
         ${cycles}
         ${gapLine}
@@ -1931,9 +1960,17 @@ function checkSection(r, kind, cardOps = []) {
           <button type="button" class="mini" data-bank-add="${kind}:${i}">+ Ajouter</button></div>`).join('')}</div>` : ''}
       ${r.kompteOnly.length ? `<h3 class="check-title">Dans Kompte, pas à la banque</h3>
         <p class="note">Oubli, doublon, ou opération pas encore passée à la banque : touche-la pour la vérifier.</p>
-        <div class="list">${r.kompteOnly.map((l) => l.row && l.row.id > 0
-          ? `<button type="button" class="row" data-item="${l.row.id}" data-due="${l.date}"><span class="body"><span class="title">${esc(l.label)}</span><span class="sub">${frDate(l.date)}${card ? ' · achat carte' : ''}</span></span><span class="amount ${l.cents >= 0 ? 'plus' : 'minus'}">${l.cents >= 0 ? '+' : ''}${euro(l.cents)}</span></button>`
-          : checkLine(l.date, l.label, l.cents, l.card ? ' · achats carte (importe le relevé de la carte pour le détail)' : ' · montant fixe')).join('')}</div>` : ''}
+        <div class="list">${r.kompteOnly.map((l) => {
+          const extra = l.row && l.row.id > 0 ? (card ? ' · achat carte' : '')
+            : l.card ? ' · achats carte (importe le relevé de la carte pour le détail)' : ' · montant fixe';
+          const mark = !card && l.date <= todayIso()
+            ? `<button type="button" class="mini" data-not-yet="${esc(checkKey(l))}">⏳ Pas encore ${l.cents < 0 ? 'prélevé' : 'reçu'}</button>` : '';
+          return checkRow(l, extra, mark);
+        }).join('')}</div>` : ''}
+      ${r.notYet && r.notYet.length ? `<h3 class="check-title">Pas encore passé à la banque</h3>
+        <p class="note">Compté comme à venir dans la vérification (écart de solde, fin du mois). Rien n’est changé dans Kompte.</p>
+        <div class="list">${r.notYet.map((l) => checkRow(l, l.row && l.row.id > 0 ? '' : l.card ? ' · achats carte' : ' · montant fixe',
+          `<button type="button" class="mini" data-not-yet-undo="${esc(checkKey(l))}">Annuler</button>`)).join('')}</div>` : ''}
       ${r.matched.length ? `<details class="check-ok"><summary>Voir les ${r.matched.length} opérations retrouvées</summary>
         <div class="list">${r.matched.map((m) => checkLine(m.bank.date, m.kompte.label, m.bank.cents, ` · banque : ${esc(m.bank.label)}`)).join('')}</div></details>` : ''}`;
 }
@@ -1951,7 +1988,7 @@ function checkResult() {
 }
 
 function renderCheck() {
-  if (checkState.compte !== state.compte) Object.assign(checkState, { compte: state.compte, files: [], error: '', bank: '', card: '', allMonths: false });
+  if (checkState.compte !== state.compte) Object.assign(checkState, { compte: state.compte, files: [], error: '', bank: '', card: '', allMonths: false, notYet: {} });
   const st = checkState;
   const conf = cardConf(state.compte);
   let result = '';
@@ -4563,7 +4600,22 @@ document.addEventListener('click', async (event) => {
   const bankFlip = t.closest('[data-bank-flip]');
   if (bankFlip) { const f = checkState.files[Number(bankFlip.dataset.bankFlip)]; if (f) f.card = !f.card; render(); return; }
   const bankDrop = t.closest('[data-bank-drop]');
-  if (bankDrop) { checkState.files.splice(Number(bankDrop.dataset.bankDrop), 1); render(); return; }
+  if (bankDrop) {
+    checkState.files.splice(Number(bankDrop.dataset.bankDrop), 1);
+    if (!checkState.files.length) checkState.notYet = {};
+    render();
+    return;
+  }
+  const notYet = t.closest('[data-not-yet]');
+  if (notYet) {
+    const part = checkResult().account;
+    const l = part && part.kompteOnly.find((x) => checkKey(x) === notYet.dataset.notYet);
+    if (l) checkState.notYet[checkKey(l)] = { date: l.date, cents: l.cents, label: l.label, row: l.row, card: l.card };
+    render();
+    return;
+  }
+  const notYetUndo = t.closest('[data-not-yet-undo]');
+  if (notYetUndo) { delete checkState.notYet[notYetUndo.dataset.notYetUndo]; render(); return; }
   const catRow = t.closest('[data-category]');
   if (catRow) { categorySheet(catRow.dataset.category); return; }
   const move = t.closest('[data-deposit], [data-withdraw]');
