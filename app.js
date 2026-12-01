@@ -2005,13 +2005,45 @@ function weekMessage(pick) {
   const L = [];
   const joke = WEEK_JOKES[pick % WEEK_JOKES.length];
   const plural = (n, w) => `${n} ${w}${n > 1 ? 's' : ''}`;
-  L.push(joke[0], '');
+  const what = (list) => (list.length === 1 ? `${list[0].row.title}, le ${frDate(list[0].due)}`
+    : `${list.length} opérations, dès le ${frDate(list[0].due)}`);
+  const balance = getBalance();
+  const cash = weekCash();
+  const wallet = cash && cash.wallet !== null ? cash.wallet : null;
+  // Retrait prévu : déjà retiré du disponible, il ira dans le porte-monnaie (seulement avec le suivi des espèces).
+  const retraits = cash ? stillToCome().filter((e) => e.row.kind !== 'Revenu' && !e.row.received && isRetrait(e.row.category))
+    .sort((a, b) => (a.due < b.due ? -1 : a.due > b.due ? 1 : a.row.title < b.row.title ? -1 : 1)) : [];
+  const retrait = retraits.reduce((t, e) => t + e.amount, 0);
+  const receive = stillToReceive();
+  let r = null;
+  if (balance !== null) {
+    const [free, until] = availableMoney(balance);
+    const raw = rawAvailable(balance)[0];
+    r = { free, until, planned: balance - raw, cushion: cushionNow() || 0, round: roundupNow() };
+    r.total = free + r.cushion + r.round + (wallet || 0) + retrait;
+  }
+  // 1. L'essentiel, en évidence.
+  const bar = '━━━━━━━━━━━━━━━━━━';
+  L.push(joke[0], '', bar, `💰 *CE QU’IL RESTE* · ${compteName(state.compte)}`);
+  L.push(balance === null ? '🏦 Sur le compte : solde pas encore saisi dans Kompte' : `🏦 Sur le compte : *${euro(balance)}*`);
+  if (wallet !== null) {
+    const next = !retrait ? '' : retraits.length === 1 ? ` (+ ${euro(retrait)} à retirer le ${frDate(retraits[0].due)})`
+      : ` (+ ${euro(retrait)} de retraits prévus)`;
+    L.push(`💶 En espèces : *${euro(wallet)}*${next}`);
+  }
+  if (r) {
+    L.push(`${r.free >= 0 ? '✅' : '🔴'} Disponible jusqu’au ${frDate(r.until)} : *${euro(r.free)}*`);
+    if (r.total !== r.free) L.push(`🧮 En tout, de quoi voir venir : *${euro(r.total)}*`);
+  }
+  L.push(bar);
+  // 2. La semaine.
   const w = weekStats();
-  L.push(`📅 La semaine du ${frDate(w.from)} au ${frDate(w.to)} · ${compteName(state.compte)}`);
+  L.push('', `📅 La semaine du ${frDate(w.from)} au ${frDate(w.to)}`);
   L.push(`• ${plural(w.nOut, 'dépense')} pour ${euro(w.out)}${w.nIn ? `, ${plural(w.nIn, 'revenu')} pour ${euro(w.inc)}` : ''}`);
   if (w.big) L.push(`• Plus grosse dépense : ${w.big.title} (${euro(w.big.amount)})`);
   if (w.top && w.nOut > 1) L.push(`• Catégorie championne : ${w.top[0]} (${euro(w.top[1])})`);
   if (w.cash) L.push(`• Payé en espèces : ${euro(w.cash)}`);
+  // 3. La vérification.
   L.push('', '🏦 Vérification');
   const p = currentProjection();
   if (!p) L.push('• Pas faite cette fois-ci (le solde de la banque n’a pas été saisi).');
@@ -2028,41 +2060,24 @@ function weekMessage(pick) {
     .reduce((t, i) => t + (i.kind === 'Revenu' ? i.total_cents : -i.total_cents), 0);
   if (adj) L.push(`• Ajusté aujourd’hui : ${signedEuro(adj)} (note laissée pour la prochaine fois)`);
   if (checkState.files.length) {
-    const r = checkResult().account;
-    if (r) L.push(`• Relevé : ${plural(r.matched.length, 'opération')} retrouvée${r.matched.length > 1 ? 's' : ''}, ${r.bankOnly.length} oubliée${r.bankOnly.length > 1 ? 's' : ''} dans Kompte, ${r.kompteOnly.length} pas à la banque`);
+    const m = checkResult().account;
+    if (m) L.push(`• Relevé : ${plural(m.matched.length, 'opération')} retrouvée${m.matched.length > 1 ? 's' : ''}, ${m.bankOnly.length} oubliée${m.bankOnly.length > 1 ? 's' : ''} dans Kompte, ${m.kompteOnly.length} pas à la banque`);
   }
-  L.push('', '💰 Ce qu’il reste');
-  const balance = getBalance();
-  const cash = weekCash();
-  let mood = 'tight';
-  if (balance === null) L.push('• Solde pas encore saisi dans Kompte.');
-  else {
-    const [free, until] = availableMoney(balance);
-    const cushion = cushionNow() || 0, round = roundupNow();
-    L.push(`• Disponible jusqu’au ${frDate(until)} : ${euro(free)}`);
-    if (cushion) L.push(`• Coussin mis de côté : ${euro(cushion)}`);
-    if (round) L.push(`• Arrondis de côté : ${euro(round)}`);
-    if (cash) {
-      const parts = [];
-      if (cash.wallet !== null) parts.push(`${euro(cash.wallet)} dans le porte-monnaie`);
-      if (cash.budget) parts.push(cash.rest >= 0 ? `reste ${euro(cash.rest)} de budget espèces` : `budget espèces dépassé de ${euro(-cash.rest)}`);
-      if (parts.length) L.push(`• Espèces : ${parts.join(', ')}`);
-    }
-    const what = (list) => (list.length === 1 ? `${list[0].row.title}, le ${frDate(list[0].due)}`
-      : `${list.length} opérations, dès le ${frDate(list[0].due)}`);
-    // Retrait prévu : déjà retiré du disponible, il ira dans le porte-monnaie (seulement avec le suivi des espèces).
-    const retraits = cash ? stillToCome().filter((e) => e.row.kind !== 'Revenu' && !e.row.received && isRetrait(e.row.category))
-      .sort((a, b) => (a.due < b.due ? -1 : a.due > b.due ? 1 : a.row.title < b.row.title ? -1 : 1)) : [];
-    const retrait = retraits.reduce((t, e) => t + e.amount, 0);
-    if (retrait) L.push(`• Retrait prévu : ${euro(retrait)} (${what(retraits)}) : déjà enlevé du disponible, pas encore dans le porte-monnaie`);
-    const receive = stillToReceive();
-    if (receive.total) L.push(`• Revenus à recevoir : +${euro(receive.total)} (${what(receive.events)}) : pas comptés dans le disponible`);
-    const wallet = cash && cash.wallet !== null ? cash.wallet : 0;
-    const total = free + cushion + round + wallet + retrait;
-    if (cushion || round || wallet || retrait) L.push(`→ En tout, de quoi voir venir : ${euro(total)}`);
-    if (receive.total) L.push(`→ Avec les revenus à recevoir : ${euro(total + receive.total)}`);
-    mood = free >= 10000 ? 'good' : free >= 0 ? 'tight' : 'red';
+  // 4. Le détail du reste.
+  const detail = [];
+  if (r) {
+    if (r.planned) detail.push(`• Dépenses encore prévues d’ici le ${frDate(r.until)} : ${euro(r.planned)}`);
+    if (r.cushion) detail.push(`• Coussin mis de côté : ${euro(r.cushion)}`);
+    if (r.round) detail.push(`• Arrondis de côté : ${euro(r.round)}`);
   }
+  if (cash && cash.budget) detail.push(cash.rest >= 0 ? `• Budget espèces du mois : reste ${euro(cash.rest)}` : `• Budget espèces du mois : dépassé de ${euro(-cash.rest)}`);
+  if (retrait) detail.push(`• Retrait prévu : ${euro(retrait)} (${what(retraits)}) : déjà enlevé du disponible, il ira dans les espèces`);
+  if (receive.total) {
+    detail.push(`• Revenus à recevoir : +${euro(receive.total)} (${what(receive.events)}) : pas comptés dans le disponible`);
+    if (r) detail.push(`→ Avec les revenus à recevoir : ${euro(r.total + receive.total)}`);
+  }
+  if (detail.length) L.push('', '🔎 Le détail', ...detail);
+  const mood = !r ? 'tight' : r.free >= 10000 ? 'good' : r.free >= 0 ? 'tight' : 'red';
   L.push('', WEEK_MOODS[mood][pick % 3], joke[1]);
   return L.join('\n');
 }
