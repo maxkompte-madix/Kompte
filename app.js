@@ -2080,6 +2080,7 @@ function weekMessage(pick) {
   }
   if (r) {
     L.push(`${r.free >= 0 ? '✅' : '🔴'} Disponible jusqu’au ${frDate(r.until)} : *${euro(r.free)}*`);
+    if (r.cushion) L.push(`🛟 Coussin mis de côté : *${euro(r.cushion)}*`);
     L.push(`🧮 En tout, prélèvements et revenus prévus compris : *${euro(r.total)}*`);
   }
   L.push(bar, WEEK_CAVEATS[pick % WEEK_CAVEATS.length]);
@@ -2114,7 +2115,6 @@ function weekMessage(pick) {
   const detail = [];
   if (r) {
     if (r.planned) detail.push(`• Dépenses encore prévues d’ici le ${frDate(r.until)} : ${euro(r.planned)}`);
-    if (r.cushion) detail.push(`• Coussin mis de côté : ${euro(r.cushion)}`);
     if (r.round) detail.push(`• ${roundupConf() && roundupConf().virtual ? 'Épargne virtuelle (arrondis)' : 'Arrondis de côté'} : ${euro(r.round)}`);
   }
   if (cash && cash.budget) detail.push(cash.rest >= 0 ? `• Budget espèces du mois : reste ${euro(cash.rest)}` : `• Budget espèces du mois : dépassé de ${euro(-cash.rest)}`);
