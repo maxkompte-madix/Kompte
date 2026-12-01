@@ -461,7 +461,7 @@ const PAGES = {
   fixed: { label: 'Montants fixes', help: 'Ce qui revient chaque mois (salaire, loyer, abonnements…). Touche une ligne pour la modifier, changer un seul mois ou l’arrêter.' },
   savings: { label: 'Épargne', help: 'Tes comptes d’épargne. « + Verser » ou « − Retirer » pour bouger de l’argent ; les poches le répartissent par projet.' },
   cash: { label: 'Suivi des espèces', help: 'Un retrait = une dépense « Retrait » (comptée dans ton mois). Ce que tu paies en liquide = catégorie « En espèce » : hors solde, ça baisse seulement ton porte-monnaie.' },
-  check: { label: 'Vérifier', help: 'Recopie le solde de ta banque (et l’en-cours de la carte) pour savoir où en sera le compte à la fin du mois. Ou importe les relevés (compte et carte, OFX, CSV ou QIF) : Kompte montre ce qui manque ; une opération pas encore passée à la banque se classe « ⏳ Pas encore prélevé ». S’il reste un écart : « J’ai trouvé l’erreur » pour la corriger, ou « Pas trouvé : ajuster » (ajustement + note pour la prochaine fois).' },
+  check: { label: 'Vérifier', help: 'Recopie le solde de ta banque (et l’en-cours de la carte) pour savoir où en sera le compte à la fin du mois. Ou importe les relevés (compte et carte, OFX, CSV ou QIF) : Kompte montre ce qui manque ; une opération pas encore passée à la banque se classe « ⏳ Pas encore prélevé ». S’il reste un écart : « J’ai trouvé l’erreur » pour la corriger, ou « Pas trouvé : ajuster » (ajustement + note pour la prochaine fois). « 😄 Résumé de la semaine » prépare un message drôle à partager.' },
   account: { label: 'Réglages', help: 'Les choix « Sur ce téléphone » ne changent que ce téléphone ; les autres sont partagés avec le PC.' },
 };
 const view = $('#view');
@@ -1973,6 +1973,112 @@ function checkNotes() {
     .sort((a, b) => ((a.updated_at || '') < (b.updated_at || '') ? 1 : -1)).slice(0, 3);
 }
 
+// ------------------------------------------------ message « résumé de la semaine » (= week_* du PC)
+const WEEK_JOKES = [["📣 Flash spécial du Ministère des Finances du Canapé !", "Fin de la transmission. Le ministre retourne sous son plaid."], ["🧾 Bonjour, ici ton compte en banque. Oui, il parle maintenant.", "Il retourne se taire jusqu’à la semaine prochaine. Promis."], ["🕵️ Rapport de l’inspecteur Kompte : l’enquête de la semaine est bouclée.", "Affaire classée. L’inspecteur va manger une gaufre (budgétée)."], ["🌦️ La météo de ton porte-monnaie, présentée par Kompte.", "Prochain bulletin dans une semaine. Prévoir un parapluie à euros."], ["🎙️ En direct du stade de la Banque de France (bon, de ton téléphone), voici le bilan !", "C’était Kompte au micro. À vous les studios !"], ["🐌 Pas de panique : ton résumé hebdo arrive, lentement mais sûrement.", "L’escargot comptable te salue et repart à 0,03 km/h."], ["🍕 Résumé de la semaine, découpé en parts égales :", "Aucune pizza n’a été maltraitée pendant ce calcul."], ["🧙 Le grand sorcier des chiffres a consulté sa boule de cristal (un tableur).", "La boule de cristal demande une mise à jour. Comme nous tous."], ["📦 Ta livraison hebdomadaire de vérité est arrivée. Signature non requise.", "Pas de frais de port. C’est toujours ça de gagné."], ["🦸 Super-Kompte a vérifié chaque centime. Sans cape : trop cher.", "Super-Kompte s’envole… vers le canapé."], ["📚 Nouveau chapitre de la grande saga « Où est passé mon argent ? »", "Suite au prochain épisode. Le scénariste est payé en arrondis."], ["🧘 Inspire… expire… voici tes comptes.", "Namasté. Et range doucement ta carte bleue."], ["🎁 Bonne nouvelle : ce message est gratuit. Voici le reste :", "Ce message n’est ni repris ni échangé."], ["🐿️ L’écureuil épargnant fait son rapport de noisettes.", "L’écureuil retourne cacher ses noisettes. Dans un livret, pas dans le jardin."], ["🚀 Houston, voici les chiffres de la mission « Semaine ».", "Houston, terminé. Aucun euro n’a été perdu dans l’espace."], ["🧑‍🍳 Recette de la semaine : un salaire, une pincée de dépenses, on laisse mijoter.", "À consommer avec modération, comme la carte bleue."], ["📰 EXCLUSIF : les comptes de la semaine enfin dévoilés !", "Journal garanti sans fausse nouvelle : les vrais chiffres suffisent."], ["🎲 On lance les dés… ah non, c’est de la comptabilité, c’est plus fiable.", "Merci d’avoir joué. La partie reprend lundi."], ["🐱 Le chat a marché sur le clavier et a écrit ce résumé. Il est plutôt doué.", "Le chat réclame une augmentation, payable en croquettes."], ["🏰 Oyez, oyez ! Le trésorier royal présente l’état du trésor.", "Le trésorier se retire. Le dragon reprend la garde du coffre."], ["📱 Notification importante (pour une fois) :", "Tu peux reprendre le cours normal de ta vie."], ["🏋️ Séance de sport financier : aujourd’hui, on soulève des chiffres.", "Étirements conseillés avant d’ouvrir l’appli de la banque."], ["🎈 Ding ding ! C’est l’heure du point hebdo, et il est tout chaud.", "Point hebdo terminé. Tu peux applaudir, c’est gratuit."], ["🤖 Bip boup. Analyse terminée. Humains, voici vos sous.", "Bip. Le robot retourne compter les moutons (0,00 € par mouton)."]];
+const WEEK_MOODS = {"good": ["😎 Verdict : ça respire ! Tu peux même regarder une vitrine sans transpirer.", "🌈 Verdict : le compte est de bonne humeur. Profites-en, sans tout fêter d’un coup.", "🥳 Verdict : belle semaine ! Le compte t’envoie un pouce levé."], "tight": ["😬 Verdict : c’est serré comme un jean après les fêtes. On reste sage jusqu’à la paie.", "🧮 Verdict : chaque euro compte, littéralement. Mode pâtes au beurre conseillé.", "🐢 Verdict : on avance doucement, mais on avance. Pas d’achat surprise d’ici la paie."], "red": ["🚨 Verdict : le compte est dans le rouge, comme une tomate gênée. On lève le pied !", "🧯 Verdict : petit incendie budgétaire, rien qu’on ne puisse éteindre. On serre la ceinture.", "🥶 Verdict : le compte a un peu froid. On évite les achats jusqu’à la paie."]};
+/** La semaine (7 derniers jours, aujourd'hui compris) : dépenses, revenus, plus grosse dépense, catégorie, espèces. */
+function weekStats() {
+  const today = todayIso(), from = addDays(today, -6), end = addDays(today, 1);
+  let out = 0, nOut = 0, inc = 0, nIn = 0;
+  const cats = new Map(), spent = [];
+  for (const e of occurrences(from, end)) {
+    if (e.row.kind === 'Revenu') { inc += e.amount; nIn += 1; continue; }
+    out += e.amount; nOut += 1; spent.push(e);
+    cats.set(e.row.category, (cats.get(e.row.category) || 0) + e.amount);
+  }
+  spent.sort((a, b) => b.amount - a.amount || (a.due < b.due ? 1 : a.due > b.due ? -1 : 0) || (a.row.title < b.row.title ? -1 : 1));
+  const top = [...cats].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))[0] || null;
+  const cash = cashCategory() ? cashMoves(from, end).filter((e) => e.row.kind !== 'Revenu').reduce((t, e) => t + e.amount, 0) : 0;
+  return { from, to: today, out, nOut, inc, nIn, big: spent.length ? { title: spent[0].row.title, amount: spent[0].amount } : null,
+           top, cash };
+}
+/** Espèces : porte-monnaie (si le suivi a commencé) et reste du budget espèces du mois ; null sans suivi. */
+function weekCash() {
+  if (!cashCategory()) return null;
+  const c = cashData();
+  const { monthSpent, budgetTotal } = cashMonth(c);
+  if (!c.start && !budgetTotal) return null;
+  return { wallet: c.start ? cashState().inWallet : null, budget: budgetTotal, rest: budgetTotal - monthSpent };
+}
+/** Le message, prêt à copier. pick : numéro du style (0 à 23). */
+function weekMessage(pick) {
+  const L = [];
+  const joke = WEEK_JOKES[pick % WEEK_JOKES.length];
+  const plural = (n, w) => `${n} ${w}${n > 1 ? 's' : ''}`;
+  L.push(joke[0], '');
+  const w = weekStats();
+  L.push(`📅 La semaine du ${frDate(w.from)} au ${frDate(w.to)} · ${compteName(state.compte)}`);
+  L.push(`• ${plural(w.nOut, 'dépense')} pour ${euro(w.out)}${w.nIn ? `, ${plural(w.nIn, 'revenu')} pour ${euro(w.inc)}` : ''}`);
+  if (w.big) L.push(`• Plus grosse dépense : ${w.big.title} (${euro(w.big.amount)})`);
+  if (w.top && w.nOut > 1) L.push(`• Catégorie championne : ${w.top[0]} (${euro(w.top[1])})`);
+  if (w.cash) L.push(`• Payé en espèces : ${euro(w.cash)}`);
+  L.push('', '🏦 Vérification');
+  const p = currentProjection();
+  if (!p) L.push('• Pas faite cette fois-ci (le solde de la banque n’a pas été saisi).');
+  else {
+    if (p.kompteBalance === null) L.push(`• Banque : ${euro(p.bank)}`);
+    else if (!p.gapBalance) L.push(`• Banque : ${euro(p.bank)} · Kompte : pile pareil ✔`);
+    else L.push(`• Banque : ${euro(p.bank)} · Kompte : ${euro(p.kompteBalance - p.notYet)} → écart de ${signedEuro(p.gapBalance)}`);
+    if (p.gapCard !== null) L.push(p.gapCard ? `• Carte : écart de ${signedEuro(p.gapCard)}` : '• Carte : même en-cours que la banque ✔');
+    const ny = notYetLines().length;
+    if (ny) L.push(`• ${plural(ny, 'opération')} pas encore passée${ny > 1 ? 's' : ''} à la banque (${signedEuro(p.notYet)})`);
+  }
+  const today = todayIso();
+  const adj = state.data.items.filter((i) => i.title === ADJUST_TITLE && i.first_date === today)
+    .reduce((t, i) => t + (i.kind === 'Revenu' ? i.total_cents : -i.total_cents), 0);
+  if (adj) L.push(`• Ajusté aujourd’hui : ${signedEuro(adj)} (note laissée pour la prochaine fois)`);
+  if (checkState.files.length) {
+    const r = checkResult().account;
+    if (r) L.push(`• Relevé : ${plural(r.matched.length, 'opération')} retrouvée${r.matched.length > 1 ? 's' : ''}, ${r.bankOnly.length} oubliée${r.bankOnly.length > 1 ? 's' : ''} dans Kompte, ${r.kompteOnly.length} pas à la banque`);
+  }
+  L.push('', '💰 Ce qu’il reste');
+  const balance = getBalance();
+  const cash = weekCash();
+  let mood = 'tight';
+  if (balance === null) L.push('• Solde pas encore saisi dans Kompte.');
+  else {
+    const [free, until] = availableMoney(balance);
+    const cushion = cushionNow() || 0, round = roundupNow();
+    L.push(`• Disponible jusqu’au ${frDate(until)} : ${euro(free)}`);
+    if (cushion) L.push(`• Coussin mis de côté : ${euro(cushion)}`);
+    if (round) L.push(`• Arrondis de côté : ${euro(round)}`);
+    if (cash) {
+      const parts = [];
+      if (cash.wallet !== null) parts.push(`${euro(cash.wallet)} dans le porte-monnaie`);
+      if (cash.budget) parts.push(cash.rest >= 0 ? `reste ${euro(cash.rest)} de budget espèces` : `budget espèces dépassé de ${euro(-cash.rest)}`);
+      if (parts.length) L.push(`• Espèces : ${parts.join(', ')}`);
+    }
+    const wallet = cash && cash.wallet !== null ? cash.wallet : 0;
+    if (cushion || round || wallet) L.push(`→ En tout, de quoi voir venir : ${euro(free + cushion + round + wallet)}`);
+    mood = free >= 10000 ? 'good' : free >= 0 ? 'tight' : 'red';
+  }
+  L.push('', WEEK_MOODS[mood][pick % 3], joke[1]);
+  return L.join('\n');
+}
+/** Style suivant, jamais le même que la dernière fois (gardé sur ce téléphone). */
+function nextJoke() {
+  let last = -1;
+  try { last = Number(localStorage.getItem('kompte-joke')); } catch (e) { /* rien */ }
+  let pick = Math.floor(Math.random() * WEEK_JOKES.length);
+  if (pick === last) pick = (pick + 1) % WEEK_JOKES.length;
+  try { localStorage.setItem('kompte-joke', String(pick)); } catch (e) { /* rien */ }
+  return pick;
+}
+function weekSheet() {
+  const text = weekMessage(nextJoke());
+  openSheet(`
+    <h3>Résumé de la semaine</h3>
+    <textarea class="input" id="week-text" rows="16">${esc(text)}</textarea>
+    <p class="hint">Modifiable avant de le copier. « Autre blague » change le ton.</p>
+    <p class="error-text"></p>
+    <div class="actions" style="flex-wrap:wrap">
+      <button type="button" class="secondary" id="week-again">🎲 Autre blague</button>
+      ${navigator.share ? '<button type="button" class="secondary" id="week-share">Partager</button>' : ''}
+      <button type="button" class="primary" id="week-copy">📋 Copier</button>
+      <button type="button" class="secondary" data-close>Fermer</button>
+    </div>`, async () => {});
+}
+
 /** Opérations d'un relevé qui concernent le mois en cours (= bank_scope du PC) : les banques envoient souvent deux mois.
     Compte : datées dans la période du mois. Carte : relevés entiers dont un achat ou le prélèvement tombe dans la période. */
 function bankScope(ops, card = false) {
@@ -2127,6 +2233,7 @@ function renderCheck() {
     <input class="input big" id="c-card" inputmode="decimal" autocomplete="off" placeholder="achats pas encore prélevés" value="${esc(st.card)}">` : ''}
     <button type="button" class="primary wide" id="c-compare">Calculer</button>
     <div id="c-projection">${projectionHtml()}</div>
+    <button type="button" class="secondary wide" id="c-week">😄 Résumé de la semaine (message à partager)</button>
     <label class="field">Importer les relevés de la banque</label>
     <p class="hint">Sur le site de ta banque, télécharge tes opérations (format OFX de préférence, sinon CSV ou QIF),
       puis choisis le fichier ici.${conf ? ' Avec la carte à débit différé, importe aussi le relevé de la carte : ses achats sont retrouvés un par un, et le prélèvement mensuel sur le relevé du compte.' : ''}
@@ -4678,6 +4785,18 @@ document.addEventListener('click', async (event) => {
   if (t.closest('#export-month')) { exportSheet(); return; }
   if (t.closest('#logo-remove')) { saveLogo(state.compte, null); return; }
   if (t.closest('#c-compare')) { compareBalance(); return; }
+  if (t.closest('#c-week')) { compareBalance(); weekSheet(); return; }
+  if (t.closest('#week-again')) { const box = $('#week-text'); if (box) box.value = weekMessage(nextJoke()); return; }
+  if (t.closest('#week-copy')) {
+    const box = $('#week-text');
+    try { await navigator.clipboard.writeText(box.value); toast('Message copié !'); }
+    catch (e) { box.select(); toast('Sélectionné : copie-le avec le menu du téléphone.'); }
+    return;
+  }
+  if (t.closest('#week-share')) {
+    try { await navigator.share({ text: $('#week-text').value }); } catch (e) { /* annulé */ }
+    return;
+  }
   if (t.closest('#c-all')) { checkState.allMonths = !checkState.allMonths; render(); return; }
   const bankAdd = t.closest('[data-bank-add]');
   if (bankAdd) {
