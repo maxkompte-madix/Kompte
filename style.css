@@ -741,3 +741,5 @@ textarea.input { resize: vertical; font: inherit; font-size: 16px; line-height: 
 .info-pop { grid-column: 1 / -1; margin: 0; background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
   padding: 10px 12px; color: var(--muted); font-size: 12px; line-height: 1.45; }
 .info-pop b { color: var(--text); }
+.check-adjust { margin-top: 12px; padding-top: 4px; border-top: 1px solid var(--line); }
+.check-adjust .adjust-actions { flex-wrap: wrap; gap: 8px; margin: 4px 0 10px; }

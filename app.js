@@ -461,7 +461,7 @@ const PAGES = {
   fixed: { label: 'Montants fixes', help: 'Ce qui revient chaque mois (salaire, loyer, abonnements…). Touche une ligne pour la modifier, changer un seul mois ou l’arrêter.' },
   savings: { label: 'Épargne', help: 'Tes comptes d’épargne. « + Verser » ou « − Retirer » pour bouger de l’argent ; les poches le répartissent par projet.' },
   cash: { label: 'Suivi des espèces', help: 'Un retrait = une dépense « Retrait » (comptée dans ton mois). Ce que tu paies en liquide = catégorie « En espèce » : hors solde, ça baisse seulement ton porte-monnaie.' },
-  check: { label: 'Vérifier', help: 'Recopie le solde de ta banque (et l’en-cours de la carte) pour savoir où en sera le compte à la fin du mois. Ou importe les relevés (compte et carte, OFX, CSV ou QIF) : Kompte montre ce qui manque ; une opération pas encore passée à la banque se classe « ⏳ Pas encore prélevé ». Rien n’est enregistré.' },
+  check: { label: 'Vérifier', help: 'Recopie le solde de ta banque (et l’en-cours de la carte) pour savoir où en sera le compte à la fin du mois. Ou importe les relevés (compte et carte, OFX, CSV ou QIF) : Kompte montre ce qui manque ; une opération pas encore passée à la banque se classe « ⏳ Pas encore prélevé ». S’il reste un écart : « J’ai trouvé l’erreur » pour la corriger, ou « Pas trouvé : ajuster » (ajustement + note pour la prochaine fois).' },
   account: { label: 'Réglages', help: 'Les choix « Sur ce téléphone » ne changent que ce téléphone ; les autres sont partagés avec le PC.' },
 };
 const view = $('#view');
@@ -1871,7 +1871,106 @@ function projectionHtml() {
   }
   return `<div class="check-projection">
       <p class="check-end ${p.end >= 0 ? 'good' : 'bad'}">Le ${frDate(p.day)} au soir : <b>${euro(p.end)}</b></p>
-      <p class="hint">${detail.map(esc).join('<br>')}</p>${cardLine}${compare}</div>`;
+      <p class="hint">${detail.map(esc).join('<br>')}</p>${cardLine}${compare}${adjustHtml(p)}</div>`;
+}
+
+// ------------------------------------------------ ajuster Kompte après la vérification (= adjust_* du PC)
+const ADJUST_TITLE = 'Ajustement vérification';
+/** Écarts à corriger (= adjust_gaps du PC) : compte (banque − Kompte aujourd'hui, « pas encore passé » compris)
+    et carte (en-cours banque − Kompte). [{part, gap, kind, amount, card, auto}] ; auto = ajustement automatique possible. */
+function adjustGaps(p) {
+  const out = [];
+  if (p.kompteBalance !== null && p.gapBalance) {
+    out.push({ part: 'account', gap: p.gapBalance, kind: p.gapBalance < 0 ? 'Dépense' : 'Revenu',
+               amount: Math.abs(p.gapBalance), card: false, auto: true });
+  }
+  if (p.gapCard) {
+    // Achat carte manquant : dépense cochée carte. Achat en trop : à corriger à la main (pas de revenu sur la carte).
+    out.push({ part: 'card', gap: p.gapCard, kind: 'Dépense', amount: Math.abs(p.gapCard), card: true, auto: p.gapCard > 0 });
+  }
+  return out;
+}
+/** Catégorie de l'ajustement automatique : « Divers », sinon la dernière catégorie ordinaire. */
+function adjustCategory() {
+  const plain = categories().filter((c) => !c.savings && !isCashCat(c.name));
+  return (plain.find((c) => c.name === 'Divers') || plain[plain.length - 1] || { name: 'Divers' }).name;
+}
+function adjustHtml(p) {
+  const gaps = adjustGaps(p);
+  if (!gaps.length) return '';
+  return `<div class="check-adjust"><h3 class="check-title">Ajuster Kompte</h3>${gaps.map((g) => `
+      <p class="hint"><b>${g.part === 'card' ? '💳 Écart de la carte' : '🏦 Écart du compte'} : ${signedEuro(g.gap)}</b>
+        ${g.part === 'card' ? (g.gap > 0 ? '(un achat carte manque dans Kompte)' : '(un achat carte est en trop dans Kompte)')
+          : g.gap < 0 ? '(la banque a moins que Kompte : une dépense manque, ou un revenu est en trop)'
+          : '(la banque a plus que Kompte : un revenu manque, ou une dépense est en trop)'}</p>
+      <div class="actions adjust-actions">
+        <button type="button" class="secondary" data-adjust-found="${g.part}">🔎 J’ai trouvé l’erreur</button>
+        ${g.auto ? `<button type="button" class="secondary" data-adjust-auto="${g.part}">🤷 Pas trouvé : ajuster</button>` : ''}
+      </div>`).join('')}</div>`;
+}
+/** Projection en cours de Vérifier (null si le solde de la banque n'est pas saisi ou illisible). */
+function currentProjection() {
+  if (!checkState.bank) return null;
+  try {
+    const card = checkState.card && cardConf(state.compte) ? Math.abs(parseAmount(checkState.card)) : null;
+    return bankProjection(parseAmount(checkState.bank), card);
+  } catch (e) { return null; }
+}
+/** « J'ai trouvé l'erreur » : ajouter l'opération oubliée (préremplie) ou corriger une opération (Opérations). */
+function adjustFoundSheet(g) {
+  openSheet(`
+    <h3>J’ai trouvé l’erreur</h3>
+    <p class="hint" style="text-align:center;margin-top:0">${g.part === 'card' ? 'Écart de la carte' : 'Écart du compte'} : ${signedEuro(g.gap)}</p>
+    <div class="actions" style="flex-direction:column">
+      <button type="button" class="primary" data-adjust-add="${g.part}">➕ Ajouter l’opération oubliée</button>
+      <button type="button" class="secondary" data-adjust-ops>✏️ Corriger ou supprimer une opération</button>
+    </div>
+    <p class="hint">Ajouter : ${g.kind === 'Dépense' ? 'une dépense' : 'un revenu'} de ${euro(g.amount)}${g.card ? ' payée par carte' : ''}, datée d’aujourd’hui (modifiable).
+      Corriger : ouvre les Opérations du mois pour retrouver celle qui est fausse ou en double.</p>
+    <p class="error-text"></p>
+    <div class="actions"><button type="button" class="secondary" data-close>Annuler</button></div>`, async () => {});
+}
+/** « Je n'ai pas trouvé » : ajoute « Ajustement vérification » aujourd'hui et une note pour la prochaine fois. */
+function adjustAutoSheet(g, p) {
+  const cat = adjustCategory();
+  const today = todayIso();
+  const signed = g.kind === 'Dépense' ? -g.amount : g.amount;
+  openSheet(`
+    <h3>Ajuster automatiquement</h3>
+    <p class="hint">Kompte ajoute <b>« ${ADJUST_TITLE} »</b> : ${g.kind === 'Dépense' ? 'dépense' : 'revenu'} de <b>${euro(g.amount)}</b>
+      (${esc(cat)}${g.card ? ', payée par carte' : ''}) datée d’aujourd’hui, et une note pour la prochaine vérification.</p>
+    <label class="field" for="adj-note">Note (facultatif)</label>
+    <textarea class="input" id="adj-note" rows="3" placeholder="Piste à revoir, opération suspecte…"></textarea>
+    <p class="error-text"></p>
+    <div class="actions">
+      <button type="button" class="secondary" data-close>Annuler</button>
+      <button type="submit" class="primary">Ajuster</button>
+    </div>`, async (form) => {
+    const id = newId();
+    await check(sb.from('items').insert({ id, compte_id: state.compte, title: ADJUST_TITLE, kind: g.kind, category: cat,
+                                          total_cents: g.amount, first_date: today, installments: 1, frequency: 'Unique',
+                                          vers_compte_id: null, created_at: utcStamp() }));
+    const value = cardWithItem(id, g.card);
+    if (value) await saveCard(value);
+    const extra = form.querySelector('#adj-note').value.trim();
+    const body = adjustNoteBody(g, p, signed) + (extra ? `\n${extra}` : '');
+    const stamp = utcStamp();
+    await check(sb.from('notes').insert({ id: newId(), compte_id: state.compte, title: `Vérification du ${frDate(today)}`, body,
+                                          item_id: id, group_id: null, created_at: stamp, updated_at: stamp }));
+  });
+}
+/** Texte de la note d'ajustement (= adjust_note_body du PC). */
+function adjustNoteBody(g, p, signed) {
+  const where = g.part === 'card'
+    ? `en-cours carte : banque ${euro(p.cardKompte + p.gapCard)}, Kompte ${euro(p.cardKompte)}`
+    : `banque ${euro(p.bank)}, Kompte ${euro(p.kompteBalance - p.notYet)}`;
+  return `Écart de ${signedEuro(g.gap)} non trouvé (${where}). Ajusté automatiquement par « ${ADJUST_TITLE} » `
+    + `(${signedEuro(signed)}). À revoir à la prochaine vérification.`;
+}
+/** Notes des vérifications précédentes du compte (les 3 dernières). */
+function checkNotes() {
+  return state.data.notes.filter((n) => /^Vérification du /.test(n.title || ''))
+    .sort((a, b) => ((a.updated_at || '') < (b.updated_at || '') ? 1 : -1)).slice(0, 3);
 }
 
 /** Opérations d'un relevé qui concernent le mois en cours (= bank_scope du PC) : les banques envoient souvent deux mois.
@@ -2017,6 +2116,9 @@ function renderCheck() {
   }).join('');
   view.innerHTML = `
     <h2>Vérifier avec la banque</h2>
+    ${checkNotes().length ? `<label class="field">📝 Notes des vérifications précédentes</label>
+    <div class="list">${checkNotes().map((n) => `<button type="button" class="row" data-note="${n.id}"><span class="body"><span class="title">${esc(n.title)}</span>
+      <span class="sub">${esc(n.body)}</span></span></button>`).join('')}</div>` : ''}
     <label class="field">Où en sera ton compte à la fin du mois ?</label>
     <p class="hint">Recopie ce que ta banque affiche aujourd’hui : Kompte y ajoute les opérations prévues jusqu’au début du mois prochain.</p>
     <label class="field" for="c-balance">Solde du compte (€)</label>
@@ -4614,6 +4716,29 @@ document.addEventListener('click', async (event) => {
     render();
     return;
   }
+  const adjFound = t.closest('[data-adjust-found]');
+  if (adjFound) {
+    const p = currentProjection();
+    const g = p && adjustGaps(p).find((x) => x.part === adjFound.dataset.adjustFound);
+    if (g) adjustFoundSheet(g);
+    return;
+  }
+  const adjAuto = t.closest('[data-adjust-auto]');
+  if (adjAuto) {
+    const p = currentProjection();
+    const g = p && adjustGaps(p).find((x) => x.part === adjAuto.dataset.adjustAuto && x.auto);
+    if (g) adjustAutoSheet(g, p);
+    return;
+  }
+  const adjAdd = t.closest('[data-adjust-add]');
+  if (adjAdd) {
+    const p = currentProjection();
+    const g = p && adjustGaps(p).find((x) => x.part === adjAdd.dataset.adjustAdd);
+    if (g) transactionSheet(null, { kind: g.kind, amount: g.amount, date: todayIso(), title: '', card: g.card,
+                                    heading: 'Ajouter l’opération oubliée' });
+    return;
+  }
+  if (t.closest('[data-adjust-ops]')) { closeSheet(); openTab('transactions'); return; }
   const notYetUndo = t.closest('[data-not-yet-undo]');
   if (notYetUndo) { delete checkState.notYet[notYetUndo.dataset.notYetUndo]; render(); return; }
   const catRow = t.closest('[data-category]');
