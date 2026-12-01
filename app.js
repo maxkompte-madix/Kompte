@@ -722,6 +722,7 @@ function roundupSettings() {
   for (const [compte, c] of Object.entries(raw)) {
     if (!c || typeof c !== 'object' || !/^\d{4}-\d{2}-\d{2}$/.test(String(c.since || ''))) continue;
     out[compte] = { enabled: c.enabled !== false, since: c.since, account: intOrNull(c.account), pocket: intOrNull(c.pocket),
+                    virtual: c.virtual === true,
                     transfers: (Array.isArray(c.transfers) ? c.transfers : []).map(intOrNull).filter((t) => t !== null) };
   }
   return out;
@@ -778,6 +779,8 @@ function roundupCovered() {
   return roundupNow();
 }
 function roundupReminder(pocket) {
+  const c = roundupConf();
+  if (c && c.virtual) return false; // épargne virtuelle : rien à virer
   return !!pocket && todayIso() >= addDays(monthPeriod(currentMonth())[1], -ROUNDUP_REMIND_DAYS);
 }
 
@@ -867,6 +870,13 @@ function carryOver(balance) {
 function roundupCard() {
   const pocket = roundupCovered(); // seulement ce que l'argent réel couvre (après le coussin)
   if (pocket === null) return '';
+  if (roundupConf().virtual) {
+    return `<button type="button" class="roundup-card" id="roundup">
+      <span class="ru-ico">🪙</span>
+      <span class="ru-body"><small>Épargne virtuelle · arrondis</small><b>${euro(pocket)}</b>
+        <em>Mis de côté automatiquement : l’argent reste sur le compte, pas de virement à faire</em></span>
+    </button>`;
+  }
   const remind = roundupReminder(pocket);
   return `<button type="button" class="roundup-card ${remind ? 'remind' : ''}" id="roundup">
       <span class="ru-ico">🪙</span>
@@ -1841,6 +1851,9 @@ function projectionHtml() {
   const p = bankProjection(bank, card);
   const detail = [`Solde à la banque aujourd’hui : ${euro(p.bank)}`];
   if (p.plannedIn || p.plannedOut) detail.push(`Prévu dans Kompte d’ici là : +${euro(p.plannedIn)} de revenus, −${euro(p.plannedOut)} de dépenses`);
+  if (roundupConf() && roundupConf().virtual && roundupPocket()) {
+    detail.push(`Épargne virtuelle (arrondis) : ${euro(roundupPocket())}, restés sur le compte : la banque les compte, c’est normal`);
+  }
   if (p.notYet) {
     const n = notYetLines().length;
     detail.push(`Pas encore passé à la banque (${n} opération${n > 1 ? 's' : ''}) : ${signedEuro(p.notYet)}`);
@@ -2101,7 +2114,7 @@ function weekMessage(pick) {
   if (r) {
     if (r.planned) detail.push(`• Dépenses encore prévues d’ici le ${frDate(r.until)} : ${euro(r.planned)}`);
     if (r.cushion) detail.push(`• Coussin mis de côté : ${euro(r.cushion)}`);
-    if (r.round) detail.push(`• Arrondis de côté : ${euro(r.round)}`);
+    if (r.round) detail.push(`• ${roundupConf() && roundupConf().virtual ? 'Épargne virtuelle (arrondis)' : 'Arrondis de côté'} : ${euro(r.round)}`);
   }
   if (cash && cash.budget) detail.push(cash.rest >= 0 ? `• Budget espèces du mois : reste ${euro(cash.rest)}` : `• Budget espèces du mois : dépassé de ${euro(-cash.rest)}`);
   if (retrait) detail.push(`• Retrait prévu : ${euro(retrait)} (${what(retraits)}) : déjà enlevé du disponible, il ira dans les espèces`);
@@ -3885,7 +3898,13 @@ function accountMoves(accountId) {
 function accountBalance(accountId) {
   const account = state.data.savings_accounts.find((a) => a.id === accountId);
   if (!account) return 0;
-  return accountMoves(accountId).reduce((sum, m) => sum + m.cents, account.opening_cents);
+  return accountMoves(accountId).reduce((sum, m) => sum + m.cents, account.opening_cents) + virtualRoundup(accountId);
+}
+/** Épargne virtuelle (= virtual_roundup du PC) : la poche d'arrondi du compte, comptée sur le compte épargne choisi
+    sans aucun virement (l'argent reste sur le compte courant). 0 sinon. */
+function virtualRoundup(accountId) {
+  const c = roundupConf();
+  return c && c.virtual && c.account === accountId ? roundupPocket() || 0 : 0;
 }
 /** Total réel du compte, chaque poche et le non réparti (= Store.account_split). */
 function accountSplit(accountId) {
@@ -4128,6 +4147,17 @@ function renderAccount() {
     <p class="hint">9,80 € → 10 € : les 0,20 € vont dans la poche « ${esc(ROUNDUP_NAME)} ». L’argent reste sur le compte
       mais n’est plus compté dans ce qui reste ; en fin de mois, Kompte propose de le virer vers un compte épargne.${roundupConf()
       ? `<br>Depuis le ${frDate(roundupConf().since)} · dans la poche aujourd’hui : ${euro(roundupCovered())}` : ''}</p>
+    ${roundupConf() ? `<label class="field" for="roundup-mode">Où vont les arrondis ?</label>
+    <select class="input" id="roundup-mode">
+      <option value="real" ${roundupConf().virtual ? '' : 'selected'}>Vers un vrai compte épargne (virement à faire)</option>
+      <option value="virtual" ${roundupConf().virtual ? 'selected' : ''}>Épargne virtuelle (automatique, sans virement)</option>
+    </select>
+    ${roundupConf().virtual ? `<select class="input" id="roundup-account" style="margin-top:8px">
+      <option value="">Ne l’afficher sur aucun compte épargne</option>
+      ${state.data.savings_accounts.map((a) => `<option value="${a.id}" ${a.id === roundupConf().account ? 'selected' : ''}>Afficher sur « ${esc(a.name)} »</option>`).join('')}
+    </select>
+    <p class="hint">Épargne virtuelle : les arrondis restent sur le compte (la banque les compte), mis de côté du disponible
+      automatiquement et comptés sur le compte épargne choisi. Rien à virer, rien à vérifier en plus.</p>` : ''}` : ''}
     ${categoriesSection()}
     <label class="field">Historique</label>
     <button type="button" class="secondary wide" id="export-month">Exporter un mois en Excel</button>
@@ -4764,7 +4794,11 @@ document.addEventListener('click', async (event) => {
   }
   if (t.closest('#m-add')) { transactionSheet(null); return; }
   if (cashClick(t)) return;
-  if (t.closest('#roundup')) { roundupSheet(); return; }
+  if (t.closest('#roundup')) {
+    if (roundupConf() && roundupConf().virtual) { toast('Épargne virtuelle : les arrondis restent sur le compte, rien à virer.'); return; }
+    roundupSheet();
+    return;
+  }
   const go = t.closest('[data-go]');
   if (go) {
     const target = go.dataset.go;
@@ -5011,6 +5045,21 @@ document.addEventListener('change', async (event) => {
     const now = roundupSettings()[state.compte];
     const conf = { ...(now || { since: monthPeriod(currentMonth())[0], account: null, pocket: null, transfers: [] }),
                    enabled: event.target.value === '1' };
+    const before = state.all.kv.roundup;
+    try {
+      await saveRoundup(state.compte, conf);
+    } catch (e) {
+      state.all.kv.roundup = before;
+      toast('Enregistrement impossible : réessaie.');
+    }
+    render();
+    return;
+  }
+  if (event.target.id === 'roundup-mode' || event.target.id === 'roundup-account') {
+    const now = roundupSettings()[state.compte];
+    if (!now) return;
+    const conf = event.target.id === 'roundup-mode' ? { ...now, virtual: event.target.value === 'virtual' }
+      : { ...now, account: event.target.value ? Number(event.target.value) : null };
     const before = state.all.kv.roundup;
     try {
       await saveRoundup(state.compte, conf);
