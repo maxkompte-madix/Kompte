@@ -1890,6 +1890,30 @@ function adjustGaps(p) {
   }
   return out;
 }
+/** Garde-fou avant d'ajuster (= adjust_suspects du PC) : opérations de Kompte des 3 derniers jours (hors carte, pas déjà
+    « pas encore passé ») dont la somme fait exactement l'écart du compte : sans doute pas encore passées à la banque.
+    Le plus petit groupe possible (16 opérations au plus, les plus récentes). [] si rien ne colle. */
+function adjustSuspects(g) {
+  if (g.part !== 'account') return [];
+  const today = todayIso();
+  const cands = balanceEvents(addDays(today, -3), addDays(today, 1))
+    .filter((e) => !isCard(e.row) && debitDate(e.row, e.due) <= today)
+    .map((e) => ({ date: debitDate(e.row, e.due), cents: signed(e), label: e.row.title, row: e.row }))
+    .filter((l) => !checkState.notYet[checkKey(l)])
+    .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : a.label < b.label ? -1 : a.label > b.label ? 1 : a.cents - b.cents))
+    .slice(0, 16);
+  let best = null;
+  for (let mask = 1; mask < (1 << cands.length); mask += 1) {
+    let sum = 0, size = 0;
+    for (let i = 0; i < cands.length; i += 1) if (mask & (1 << i)) { sum += cands[i].cents; size += 1; }
+    if (sum === -g.gap && (!best || size < best.size)) best = { mask, size };
+  }
+  return best ? cands.filter((_, i) => best.mask & (1 << i)) : [];
+}
+/** « Ongles (−75,00 €, 01 décembre 2026) + … » */
+function suspectsText(list) {
+  return list.map((l) => `${l.label} (${signedEuro(l.cents)}, ${frDate(l.date)})`).join(' + ');
+}
 /** Catégorie de l'ajustement automatique : « Divers », sinon la dernière catégorie ordinaire. */
 function adjustCategory() {
   const plain = categories().filter((c) => !c.savings && !isCashCat(c.name));
@@ -1903,6 +1927,9 @@ function adjustHtml(p) {
         ${g.part === 'card' ? (g.gap > 0 ? '(un achat carte manque dans Kompte)' : '(un achat carte est en trop dans Kompte)')
           : g.gap < 0 ? '(la banque a moins que Kompte : une dépense manque, ou un revenu est en trop)'
           : '(la banque a plus que Kompte : un revenu manque, ou une dépense est en trop)'}</p>
+      ${(() => { const sus = adjustSuspects(g); return sus.length ? `<p class="hint"><b style="color:var(--orange)">💡 ${esc(suspectsText(sus))}
+        = exactement l’écart.</b> Pas encore passé${sus.length > 1 ? 's' : ''} à la banque ?</p>
+        <div class="actions adjust-actions"><button type="button" class="primary" data-adjust-notyet>⏳ Classer « pas encore prélevé »</button></div>` : ''; })()}
       <div class="actions adjust-actions">
         <button type="button" class="secondary" data-adjust-found="${g.part}">🔎 J’ai trouvé l’erreur</button>
         ${g.auto ? `<button type="button" class="secondary" data-adjust-auto="${g.part}">🤷 Pas trouvé : ajuster</button>` : ''}
@@ -1935,8 +1962,13 @@ function adjustAutoSheet(g, p) {
   const cat = adjustCategory();
   const today = todayIso();
   const signed = g.kind === 'Dépense' ? -g.amount : g.amount;
+  const sus = adjustSuspects(g);
   openSheet(`
     <h3>Ajuster automatiquement</h3>
+    ${sus.length ? `<p class="hint"><b style="color:var(--orange)">⚠️ Attends ! ${esc(suspectsText(sus))} font exactement l’écart.</b>
+      ${sus.length > 1 ? 'Elles ne sont' : 'Elle n’est'} sans doute pas encore passée${sus.length > 1 ? 's' : ''} à la banque :
+      ajuster les compterait deux fois quand ${sus.length > 1 ? 'elles passeront' : 'elle passera'}.</p>
+    <div class="actions"><button type="button" class="primary" data-adjust-notyet>⏳ Classer « pas encore prélevé »</button></div>` : ''}
     <p class="hint">Kompte ajoute <b>« ${ADJUST_TITLE} »</b> : ${g.kind === 'Dépense' ? 'dépense' : 'revenu'} de <b>${euro(g.amount)}</b>
       (${esc(cat)}${g.card ? ', payée par carte' : ''}) datée d’aujourd’hui, et une note pour la prochaine vérification.</p>
     <label class="field" for="adj-note">Note (facultatif)</label>
@@ -1944,7 +1976,7 @@ function adjustAutoSheet(g, p) {
     <p class="error-text"></p>
     <div class="actions">
       <button type="button" class="secondary" data-close>Annuler</button>
-      <button type="submit" class="primary">Ajuster</button>
+      <button type="submit" class="${sus.length ? 'secondary' : 'primary'}">${sus.length ? 'Ajuster quand même' : 'Ajuster'}</button>
     </div>`, async (form) => {
     const id = newId();
     await check(sb.from('items').insert({ id, compte_id: state.compte, title: ADJUST_TITLE, kind: g.kind, category: cat,
@@ -4885,6 +4917,14 @@ document.addEventListener('click', async (event) => {
     return;
   }
   if (t.closest('[data-adjust-ops]')) { closeSheet(); openTab('transactions'); return; }
+  if (t.closest('[data-adjust-notyet]')) {
+    const p = currentProjection();
+    const g = p && adjustGaps(p).find((x) => x.part === 'account');
+    for (const l of g ? adjustSuspects(g) : []) checkState.notYet[checkKey(l)] = { ...l, card: false };
+    if (!$('#sheet').hidden) closeSheet();
+    render();
+    return;
+  }
   const notYetUndo = t.closest('[data-not-yet-undo]');
   if (notYetUndo) { delete checkState.notYet[notYetUndo.dataset.notYetUndo]; render(); return; }
   const catRow = t.closest('[data-category]');
