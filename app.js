@@ -2048,8 +2048,19 @@ function weekMessage(pick) {
       if (cash.budget) parts.push(cash.rest >= 0 ? `reste ${euro(cash.rest)} de budget espèces` : `budget espèces dépassé de ${euro(-cash.rest)}`);
       if (parts.length) L.push(`• Espèces : ${parts.join(', ')}`);
     }
+    const what = (list) => (list.length === 1 ? `${list[0].row.title}, le ${frDate(list[0].due)}`
+      : `${list.length} opérations, dès le ${frDate(list[0].due)}`);
+    // Retrait prévu : déjà retiré du disponible, il ira dans le porte-monnaie (seulement avec le suivi des espèces).
+    const retraits = cash ? stillToCome().filter((e) => e.row.kind !== 'Revenu' && !e.row.received && isRetrait(e.row.category))
+      .sort((a, b) => (a.due < b.due ? -1 : a.due > b.due ? 1 : a.row.title < b.row.title ? -1 : 1)) : [];
+    const retrait = retraits.reduce((t, e) => t + e.amount, 0);
+    if (retrait) L.push(`• Retrait prévu : ${euro(retrait)} (${what(retraits)}) : déjà enlevé du disponible, pas encore dans le porte-monnaie`);
+    const receive = stillToReceive();
+    if (receive.total) L.push(`• Revenus à recevoir : +${euro(receive.total)} (${what(receive.events)}) : pas comptés dans le disponible`);
     const wallet = cash && cash.wallet !== null ? cash.wallet : 0;
-    if (cushion || round || wallet) L.push(`→ En tout, de quoi voir venir : ${euro(free + cushion + round + wallet)}`);
+    const total = free + cushion + round + wallet + retrait;
+    if (cushion || round || wallet || retrait) L.push(`→ En tout, de quoi voir venir : ${euro(total)}`);
+    if (receive.total) L.push(`→ Avec les revenus à recevoir : ${euro(total + receive.total)}`);
     mood = free >= 10000 ? 'good' : free >= 0 ? 'tight' : 'red';
   }
   L.push('', WEEK_MOODS[mood][pick % 3], joke[1]);
