@@ -2066,7 +2066,8 @@ function weekMessage(pick) {
     const [free, until] = availableMoney(balance);
     const raw = rawAvailable(balance)[0];
     r = { free, until, planned: balance - raw, cushion: cushionNow() || 0, round: roundupNow() };
-    r.total = free + r.cushion + r.round + (wallet || 0) + retrait;
+    // Tout compris : compte + espèces, toutes les dépenses prévues d'ici la fin du mois payées, revenus prévus reçus.
+    r.total = balance - r.planned + retrait + (wallet || 0) + receive.total;
   }
   // 1. L'essentiel, en évidence.
   const bar = '━━━━━━━━━━━━━━━━━━';
@@ -2079,7 +2080,7 @@ function weekMessage(pick) {
   }
   if (r) {
     L.push(`${r.free >= 0 ? '✅' : '🔴'} Disponible jusqu’au ${frDate(r.until)} : *${euro(r.free)}*`);
-    if (r.total !== r.free) L.push(`🧮 En tout, de quoi voir venir : *${euro(r.total)}*`);
+    L.push(`🧮 En tout, prélèvements et revenus prévus compris : *${euro(r.total)}*`);
   }
   L.push(bar, WEEK_CAVEATS[pick % WEEK_CAVEATS.length]);
   // 2. La semaine.
@@ -2120,8 +2121,8 @@ function weekMessage(pick) {
   if (retrait) detail.push(`• Retrait prévu : ${euro(retrait)} (${what(retraits)}) : déjà enlevé du disponible, il ira dans les espèces`);
   if (receive.total) {
     detail.push(`• Revenus à recevoir : +${euro(receive.total)} (${what(receive.events)}) : pas comptés dans le disponible`);
-    if (r) detail.push(`→ Avec les revenus à recevoir : ${euro(r.total + receive.total)}`);
   }
+  if (r) detail.push(`→ En tout = compte${wallet !== null ? ' + espèces' : ''} − dépenses prévues${retrait ? ' (le retrait reste dans les espèces)' : ''}${receive.total ? ' + revenus à recevoir' : ''}`);
   if (detail.length) L.push('', '🔎 Le détail', ...detail);
   const mood = !r ? 'tight' : r.free >= 10000 ? 'good' : r.free >= 0 ? 'tight' : 'red';
   L.push('', WEEK_MOODS[mood][pick % 3], joke[1]);
