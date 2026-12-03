@@ -1331,7 +1331,9 @@ function budgetTile(ym) {
   }
   const main = rows.filter((r) => !r.key.includes('|'));
   const spent = main.reduce((t, r) => t + r.spent, 0);
-  const budget = main.reduce((t, r) => t + r.budget, 0);
+  // Total = ce que le mois coûtera : déjà dépensé + prévu + reste (budgets ajustés au disponible ; un budget dépassé
+  // compte pour ce qu'il coûte vraiment).
+  const budget = main.reduce((t, r) => t + Math.max(r.budget, r.all), 0);
   // Reste = budget − dépenses passées ET prévues (les prévues sont déjà retirées du disponible), jamais négatif par budget.
   const rest = main.reduce((t, r) => t + Math.max(0, r.budget - r.all), 0);
   const planned = main.reduce((t, r) => t + Math.max(0, r.all - r.spent), 0);
