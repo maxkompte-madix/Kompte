@@ -1227,6 +1227,7 @@ function budgetTotal(ym, values) {
 /** [{key, label, base, carry, budget (= base + report), spent}] pour le mois choisi, dans l'ordre des catégories,
     tels qu'ils ont été définis (sans l'ajustement au reste du compte, voir budgetRows). */
 function budgetRowsBase(ym) {
+  let allSpent = null; // dépenses du mois passées ET prévues (champ all : ce qui compte pour le reste)
   const versions = budgetVersions(state.compte);
   const order = budgetKeys();
   const spentCache = {};
@@ -1237,7 +1238,8 @@ function budgetRowsBase(ym) {
     const base = budgetAt(list, ym);
     if (!base) continue;
     const carry = budgetCarry(key, list, ym, spentOf);
-    rows.push({ key, label: budgetLabel(key), base, carry, budget: base + carry, spent: spentOf(ym)[key] || 0 });
+    rows.push({ key, label: budgetLabel(key), base, carry, budget: base + carry, spent: spentOf(ym)[key] || 0,
+                all: (allSpent = allSpent || budgetSpent(ym, true))[key] || 0 });
   }
   return rows;
 }
@@ -1277,11 +1279,11 @@ function budgetRows(ym) {
   const out = rows.map((r) => {
     if (adj.factor >= 1 || cushions.has(r.key) || cushions.has(r.key.split('|')[0])) return r;
     const rest = Math.max(0, r.budget - (adj.all[r.key] || 0));
-    const cut = Math.round(rest * (1 - adj.factor));
+    const cut = rest - Math.floor(rest * adj.factor); // arrondi vers le bas : jamais plus que le disponible
     return cut > 0 ? { ...r, planned: r.budget, budget: r.budget - cut, adjusted: true } : r;
   });
   const spent = budgetSpent(ym)[LIBRE] || 0;
-  out.push({ key: LIBRE, label: LIBRE, base: 0, carry: 0, budget: (adj.all[LIBRE] || 0) + adj.extra, spent, auto: true, adj });
+  out.push({ key: LIBRE, label: LIBRE, base: 0, carry: 0, budget: (adj.all[LIBRE] || 0) + adj.extra, spent, all: adj.all[LIBRE] || 0, auto: true, adj });
   return out;
 }
 /** Crée la catégorie partagée « Libre » si elle n'existe pas (vrai si créée). */
@@ -1330,14 +1332,17 @@ function budgetTile(ym) {
   const main = rows.filter((r) => !r.key.includes('|'));
   const spent = main.reduce((t, r) => t + r.spent, 0);
   const budget = main.reduce((t, r) => t + r.budget, 0);
+  // Reste = budget − dépenses passées ET prévues (les prévues sont déjà retirées du disponible), jamais négatif par budget.
+  const rest = main.reduce((t, r) => t + Math.max(0, r.budget - r.all), 0);
+  const planned = main.reduce((t, r) => t + Math.max(0, r.all - r.spent), 0);
   // Une catégorie dépassée compte une seule fois, même si sa sous-catégorie l'est aussi (ou seule la sous-catégorie).
-  const over = new Set(rows.filter((r) => r.spent > r.budget).map((r) => r.key.split('|')[0])).size;
+  const over = new Set(rows.filter((r) => r.all > r.budget).map((r) => r.key.split('|')[0])).size;
   return `<button type="button" class="metric wide" id="budgets">
       <small>Budgets du mois ›</small>
       <b>${euro(spent)} <span class="of">sur ${euro(budget)}</span></b>
       ${budgetBar(spent, budget)}
-      <span class="carry" style="color:var(${over ? '--red' : '--muted'})">${over ? `${over} budget${over > 1 ? 's' : ''} dépassé${over > 1 ? 's' : ''}`
-        : `Reste ${euro(Math.max(0, budget - spent))}`}</span>
+      <span class="carry" style="color:var(--muted)">Reste ${euro(rest)}${planned ? ` · ${euro(planned)} déjà prévus` : ''}</span>
+      ${over ? `<span class="carry" style="color:var(--red)">${over} budget${over > 1 ? 's' : ''} dépassé${over > 1 ? 's' : ''}</span>` : ''}
       ${cushion}
     </button>`;
 }
@@ -1347,19 +1352,20 @@ function budgetsSheet() {
   const rows = budgetRows(ym);
   const keys = reserveKeys();
   const lines = rows.map((r) => {
-    const rest = r.budget - r.spent;
+    const rest = r.budget - r.all;
+    const planned = r.all - r.spent;
     return `<div class="budget ${r.key.includes('|') ? 'sub' : ''}">
         <div class="pocket-line"><span>${r.key.includes('|') ? '↳ ' + esc(r.label) : catIcon(r.key) + esc(r.label)}${keys.has(r.key) ? ' <span class="tag-cushion">🛟 de côté</span>' : ''}</span>
           <span>${euro(r.spent)} <span class="pct">/ ${euro(r.budget)}</span></span></div>
         ${budgetBar(r.spent, r.budget)}
-        <small style="color:var(${rest < 0 ? '--red' : '--muted'})">${rest < 0 ? `Dépassé de ${euro(-rest)}` : `Reste ${euro(rest)}`}${r.carry ? ` · dont report ${euro(r.carry)}` : ''}</small>
+        <small style="color:var(${rest < 0 ? '--red' : '--muted'})">${rest < 0 ? `Dépassé de ${euro(-rest)}` : `Reste ${euro(rest)}`}${planned > 0 ? ` · ${euro(planned)} prévu${planned > 100 ? 's' : ''}` : ''}${r.carry ? ` · dont report ${euro(r.carry)}` : ''}</small>
         ${r.adjusted ? `<small class="b-adjust">${euro(r.planned)} → ${euro(r.budget)} (ajusté au reste du compte)</small>` : ''}
         ${r.auto ? `<small class="b-adjust">${libreText(r.adj)}</small>` : ''}
       </div>`;
   }).join('');
   openSheet(`
     <h3>Budgets · ${monthLabel(ym)}</h3>
-    <p class="hint" style="text-align:center">Dépenses déjà passées ce mois-ci, comparées à ton budget.
+    <p class="hint" style="text-align:center">Dépenses déjà passées ce mois-ci, comparées à ton budget ; le reste retire aussi les dépenses prévues.
       Ce qui n'est pas dépensé s'ajoute au mois suivant (report).${ym === currentMonth() && libreCategory()
         ? '<br>Les budgets suivent le reste du compte : le surplus va dans « Libre » ; s’il manque de l’argent, « Libre » est vidé puis chaque budget baisse.' : ''}</p>
     ${lines || '<p class="empty">Aucun budget défini.</p>'}
