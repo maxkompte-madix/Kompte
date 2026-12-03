@@ -1331,11 +1331,11 @@ function budgetTile(ym) {
   }
   const main = rows.filter((r) => !r.key.includes('|'));
   const spent = main.reduce((t, r) => t + r.spent, 0);
-  // Total = ce que le mois coûtera : déjà dépensé + prévu + reste (budgets ajustés au disponible ; un budget dépassé
-  // compte pour ce qu'il coûte vraiment).
-  const budget = main.reduce((t, r) => t + Math.max(r.budget, r.all), 0);
   // Reste = budget − dépenses passées ET prévues (les prévues sont déjà retirées du disponible), jamais négatif par budget.
+  // Avec « Libre », il est égal au disponible.
   const rest = main.reduce((t, r) => t + Math.max(0, r.budget - r.all), 0);
+  // Total = déjà dépensé + reste : les prélèvements prévus, déjà retirés du disponible, sont affichés à part.
+  const budget = spent + rest;
   const planned = main.reduce((t, r) => t + Math.max(0, r.all - r.spent), 0);
   // Une catégorie dépassée compte une seule fois, même si sa sous-catégorie l'est aussi (ou seule la sous-catégorie).
   const over = new Set(rows.filter((r) => r.all > r.budget).map((r) => r.key.split('|')[0])).size;
@@ -1343,7 +1343,7 @@ function budgetTile(ym) {
       <small>Budgets du mois ›</small>
       <b>${euro(spent)} <span class="of">sur ${euro(budget)}</span></b>
       ${budgetBar(spent, budget)}
-      <span class="carry" style="color:var(--muted)">Reste ${euro(rest)}${planned ? ` · ${euro(planned)} déjà prévus` : ''}</span>
+      <span class="carry" style="color:var(--muted)">Reste ${euro(rest)} à dépenser${planned ? ` · + ${euro(planned)} de prélèvements prévus, déjà retirés` : ''}</span>
       ${over ? `<span class="carry" style="color:var(--red)">${over} budget${over > 1 ? 's' : ''} dépassé${over > 1 ? 's' : ''}</span>` : ''}
       ${cushion}
     </button>`;
