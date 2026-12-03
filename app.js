@@ -1165,7 +1165,7 @@ function budgetLabel(key) {
 function budgetKeys() {
   const keys = [];
   for (const c of categories()) {
-    if (c.name === 'Revenus' || isCashCat(c.name)) continue; // « En espèce » : budgets dans le Suivi des espèces
+    if (c.name === 'Revenus' || isCashCat(c.name) || c.name === LIBRE) continue; // « En espèce » : Suivi des espèces ; « Libre » : automatique
     keys.push(c.name, ...c.subs.map((s) => `${c.name}|${s.id}`));
   }
   return keys;
@@ -1219,19 +1219,20 @@ function budgetTotal(ym, values) {
   const spentOf = (m) => (spentCache[m] = spentCache[m] || budgetSpent(m));
   let total = 0;
   for (const [key, base] of Object.entries(values)) {
-    if (base <= 0 || (key.includes('|') && (values[key.split('|')[0]] || 0) > 0)) continue;
+    if (base <= 0 || isLibreKey(key) || (key.includes('|') && (values[key.split('|')[0]] || 0) > 0)) continue;
     total += base + (versions[key] ? budgetCarry(key, versions[key], ym, spentOf) : 0);
   }
   return total;
 }
-/** [{key, label, base, carry, budget (= base + report), spent}] pour le mois choisi, dans l'ordre des catégories. */
-function budgetRows(ym) {
+/** [{key, label, base, carry, budget (= base + report), spent}] pour le mois choisi, dans l'ordre des catégories,
+    tels qu'ils ont été définis (sans l'ajustement au reste du compte, voir budgetRows). */
+function budgetRowsBase(ym) {
   const versions = budgetVersions(state.compte);
   const order = budgetKeys();
   const spentCache = {};
   const spentOf = (m) => (spentCache[m] = spentCache[m] || budgetSpent(m));
   const rows = [];
-  for (const key of Object.keys(versions).filter((k) => order.includes(k)).sort((a, b) => order.indexOf(a) - order.indexOf(b))) {
+  for (const key of Object.keys(versions).filter((k) => order.includes(k) && !isLibreKey(k)).sort((a, b) => order.indexOf(a) - order.indexOf(b))) {
     const list = versions[key];
     const base = budgetAt(list, ym);
     if (!base) continue;
@@ -1240,6 +1241,56 @@ function budgetRows(ym) {
   }
   return rows;
 }
+// Budget « Libre » et ajustement au reste du compte (en continu, mois en cours seulement, = budget_adjust du PC).
+// Reste à dépenser d'un budget = budget − toutes ses dépenses du mois (passées et prévues : les prévues sont déjà retirées du
+// disponible). Le disponible (après coussin et arrondis) paie d'abord ces restes ; le surplus va au budget « Libre »
+// (catégorie partagée, automatique). S'il manque de l'argent, « Libre » est à zéro et chaque reste baisse au prorata.
+// Les budgets enregistrés ne changent pas : dès que l'argent revient, ils remontent. Coussins 🛟 jamais ajustés.
+const LIBRE = 'Libre';
+function isLibreKey(key) { return key === LIBRE || key.startsWith(`${LIBRE}|`); }
+function libreCategory() { return categories().find((c) => c.name === LIBRE) || null; }
+/** {free, need, factor, extra} du mois en cours ; null sans solde saisi, pour un autre mois ou sans catégorie « Libre ». */
+function budgetAdjust(ym, rows = budgetRowsBase(ym)) {
+  if (ym !== currentMonth() || !libreCategory()) return null;
+  const balance = getBalance();
+  if (balance === null) return null;
+  const cushions = reserveKeys();
+  const all = budgetSpent(ym, true);
+  const keys = new Set(rows.map((r) => r.key));
+  let need = 0;
+  for (const r of rows) {
+    if (cushions.has(r.key) || cushions.has(r.key.split('|')[0])) continue;
+    if (r.key.includes('|') && keys.has(r.key.split('|')[0])) continue; // déjà dans sa catégorie
+    need += Math.max(0, r.budget - (all[r.key] || 0));
+  }
+  const free = availableMoney(balance)[0];
+  if (free >= need) return { free, need, factor: 1, extra: free - need, all };
+  return { free, need, factor: need > 0 ? Math.max(0, free) / need : 0, extra: 0, all };
+}
+/** Budgets du mois, ajustés au reste du compte pour le mois en cours (planned = budget défini, adjusted = vrai si baissé),
+    plus la ligne « Libre » (auto) à la fin. */
+function budgetRows(ym) {
+  const rows = budgetRowsBase(ym);
+  const adj = budgetAdjust(ym, rows);
+  if (!adj) return rows;
+  const cushions = reserveKeys();
+  const out = rows.map((r) => {
+    if (adj.factor >= 1 || cushions.has(r.key) || cushions.has(r.key.split('|')[0])) return r;
+    const rest = Math.max(0, r.budget - (adj.all[r.key] || 0));
+    const cut = Math.round(rest * (1 - adj.factor));
+    return cut > 0 ? { ...r, planned: r.budget, budget: r.budget - cut, adjusted: true } : r;
+  });
+  const spent = budgetSpent(ym)[LIBRE] || 0;
+  out.push({ key: LIBRE, label: LIBRE, base: 0, carry: 0, budget: (adj.all[LIBRE] || 0) + adj.extra, spent, auto: true, adj });
+  return out;
+}
+/** Crée la catégorie partagée « Libre » si elle n'existe pas (vrai si créée). */
+async function ensureLibreCategory() {
+  if (!state.all || libreCategory()) return false;
+  await saveCategories([...categories(), { name: LIBRE, color: '#A3E635', icon: 'Divers', savings: false, cushion: false, subs: [] }]);
+  return true;
+}
+
 // Coussin : le budget d'une catégorie « coussin » 🛟 (case de la catégorie). Ce qui en reste ce mois-ci (budget + report
 // − toutes ses dépenses du mois, passées et prévues) est retiré du disponible ; l'argent reste sur le compte.
 function reserveKeys() {
@@ -1251,7 +1302,7 @@ function reserveRows() {
   if (!keys.size) return [];
   const ym = currentMonth();
   const all = budgetSpent(ym, true);
-  return budgetRows(ym).filter((r) => keys.has(r.key) && !(r.key.includes('|') && keys.has(r.key.split('|')[0])))
+  return budgetRowsBase(ym).filter((r) => keys.has(r.key) && !(r.key.includes('|') && keys.has(r.key.split('|')[0])))
     .map((r) => ({ ...r, kept: Math.max(0, r.budget - (all[r.key] || 0)) }));
 }
 function reserveTotal() { return reserveRows().reduce((t, r) => t + r.kept, 0); }
@@ -1302,18 +1353,28 @@ function budgetsSheet() {
           <span>${euro(r.spent)} <span class="pct">/ ${euro(r.budget)}</span></span></div>
         ${budgetBar(r.spent, r.budget)}
         <small style="color:var(${rest < 0 ? '--red' : '--muted'})">${rest < 0 ? `Dépassé de ${euro(-rest)}` : `Reste ${euro(rest)}`}${r.carry ? ` · dont report ${euro(r.carry)}` : ''}</small>
+        ${r.adjusted ? `<small class="b-adjust">${euro(r.planned)} → ${euro(r.budget)} (ajusté au reste du compte)</small>` : ''}
+        ${r.auto ? `<small class="b-adjust">${libreText(r.adj)}</small>` : ''}
       </div>`;
   }).join('');
   openSheet(`
     <h3>Budgets · ${monthLabel(ym)}</h3>
     <p class="hint" style="text-align:center">Dépenses déjà passées ce mois-ci, comparées à ton budget.
-      Ce qui n'est pas dépensé s'ajoute au mois suivant (report).</p>
+      Ce qui n'est pas dépensé s'ajoute au mois suivant (report).${ym === currentMonth() && libreCategory()
+        ? '<br>Les budgets suivent le reste du compte : le surplus va dans « Libre » ; s’il manque de l’argent, « Libre » est vidé puis chaque budget baisse.' : ''}</p>
     ${lines || '<p class="empty">Aucun budget défini.</p>'}
     <button type="button" class="primary wide" id="b-edit" style="margin-top:14px">${rows.length ? 'Modifier les budgets' : 'Définir mes budgets'}</button>
     <div class="actions"><button type="button" class="secondary" data-close>Fermer</button></div>`, async () => {});
   $('#sheet-form').querySelector('#b-edit').addEventListener('click', budgetEditSheet);
 }
 
+/** Explication de la ligne « Libre ». */
+function libreText(adj) {
+  if (adj.extra > 0) return `Automatique : ce qui reste (${euro(adj.free)}) après tes autres budgets (${euro(adj.need)})`;
+  if (adj.need <= 0) return 'Automatique : rien ne reste pour l’instant';
+  return adj.free > 0 ? `Automatique : il manque ${euro(adj.need - adj.free)} pour tes budgets, ils ont baissé`
+    : 'Automatique : plus rien de disponible, les budgets ont baissé à ce qui est déjà dépensé';
+}
 function budgetEditSheet() {
   const now = currentMonth();
   const budgets = budgetsOf(state.compte, now);
@@ -1327,6 +1388,7 @@ function budgetEditSheet() {
     <p class="hint" style="text-align:center">Un montant par mois pour ${esc(compteName(state.compte))}. Laisse vide : pas de budget.<br>
       Les changements valent à partir de ${monthLabel(now).toLowerCase()} ; les mois passés gardent leurs budgets.</p>
     ${fields}
+    ${libreCategory() ? `<div class="pocket-split"><span>${catIcon(LIBRE)}${LIBRE}</span><span class="hint">automatique</span></div>` : ''}
     <p class="hint budget-room" id="b-room" style="text-align:center"></p>
     <p class="error-text"></p>
     <div class="actions">
@@ -2830,6 +2892,7 @@ function renderMenu() {
   const reminder = $('#sheet').hidden ? payReminder() : null;
   if (reminder) paySheet(reminder);
   ensureCashSetup().then((done) => { if (done) refresh(true); }).catch(() => { /* réessaie au prochain affichage */ });
+  ensureLibreCategory().then((done) => { if (done) refresh(true); }).catch(() => { /* réessaie au prochain affichage */ });
 }
 
 
