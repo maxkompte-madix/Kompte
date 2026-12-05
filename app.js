@@ -2948,18 +2948,21 @@ function cashData() {
   const raw = state.all.kv.cash && typeof state.all.kv.cash === 'object' ? state.all.kv.cash : {};
   const c = raw[state.compte] && typeof raw[state.compte] === 'object' ? raw[state.compte] : {};
   const cat = cashCategory();
-  const budgets = {};
-  if (c.budgets && typeof c.budgets === 'object') for (const [k, v] of Object.entries(c.budgets)) if (Number.isInteger(v) && v > 0) budgets[k] = v;
+  const clean = (obj) => { const out = {}; if (obj && typeof obj === 'object') for (const [k, v] of Object.entries(obj)) if (Number.isInteger(v) && v > 0) out[k] = v; return out; };
+  const budgets = clean(c.budgets);
+  // Historique des budgets espèces : {AAAA-MM (mois Kompte): budgets} ; un mois prend la dernière entrée jusqu'à lui.
+  const budgetHist = {};
+  if (c.budgetHist && typeof c.budgetHist === 'object') for (const [m, v] of Object.entries(c.budgetHist)) if (/^\d{4}-\d{2}$/.test(m)) budgetHist[m] = clean(v);
   return { start: /^\d{4}-\d{2}-\d{2}$/.test(c.start) ? c.start : null,
            subs: cat ? cat.subs : cleanSubs(c.subs) || CASH_SUBS.map((x) => ({ ...x })),
            ops: Array.isArray(c.ops) ? c.ops.filter((o) => o && Number.isInteger(o.cents) && /^\d{4}-\d{2}-\d{2}$/.test(o.date)) : [],
            links: Array.isArray(c.links) ? [...new Set(c.links.filter(Number.isInteger))] : [],
-           budgets, migrated: !!c.migrated, oldSubs: cleanSubs(c.subs) };
+           budgets, budgetHist, migrated: !!c.migrated, oldSubs: cleanSubs(c.subs) };
 }
 async function saveCash(c) {
   const raw = state.all.kv.cash && typeof state.all.kv.cash === 'object' ? state.all.kv.cash : {};
   const value = { ...raw, [state.compte]: { start: c.start || todayIso(), ops: c.ops, links: c.links || [], budgets: c.budgets || {},
-                                            migrated: !!c.migrated, ...(c.oldSubs ? { subs: c.oldSubs } : {}) } };
+                                            budgetHist: c.budgetHist || {}, migrated: !!c.migrated, ...(c.oldSubs ? { subs: c.oldSubs } : {}) } };
   state.all.kv.cash = value;
   await check(sb.from('kv_settings').upsert({ key: 'cash', value }, { onConflict: 'user_id,key' }));
 }
@@ -3020,23 +3023,59 @@ function cashState() {
 function cashMonth(c = cashData()) {
   const ym = currentMonth();
   const [from, to] = monthPeriod(ym);
-  const spentMonth = cashMoves(from, to).filter((e) => e.row.kind !== 'Revenu');
+  const { spent: spentMonth, bySub } = cashSpentOf(ym);
   const monthSpent = spentMonth.reduce((s, e) => s + e.amount, 0);
-  const bySub = new Map();
-  for (const e of spentMonth) { const sub = subOf(e.row); const k = sub ? sub.id : ''; bySub.set(k, (bySub.get(k) || 0) + e.amount); }
   const subName = (id) => { const x = c.subs.find((s) => s.id === id); return x ? x.name : 'Sans sous-catégorie'; };
-  const keys = [...new Set([...c.subs.map((s) => s.id).filter((id) => bySub.has(id) || c.budgets[id]), ...bySub.keys()])];
-  const budgetTotal = Object.entries(c.budgets).filter(([id]) => c.subs.some((s) => s.id === id)).reduce((s, [, v]) => s + v, 0);
-  return { ym, from, to, spentMonth, monthSpent, bySub, keys, budgetTotal, subName };
+  const own = cashBudgetsFor(c, ym), carry = cashCarry(c, ym);
+  // Budget du mois = budget saisi + report (reste, ou dépassement, des mois d'avant), par sous-catégorie.
+  const budgets = {};
+  for (const s of c.subs) {
+    const v = (own[s.id] || 0) + (carry[s.id] || 0);
+    if (own[s.id] || carry[s.id]) budgets[s.id] = v;
+  }
+  const keys = [...new Set([...c.subs.map((s) => s.id).filter((id) => bySub.has(id) || id in budgets), ...bySub.keys()])];
+  const budgetTotal = Object.values(budgets).reduce((s, v) => s + v, 0);
+  const carryTotal = Object.entries(carry).filter(([id]) => id in budgets).reduce((s, [, v]) => s + v, 0);
+  return { ym, from, to, spentMonth, monthSpent, bySub, keys, budgetTotal, subName, budgets, own, carry, carryTotal };
+}
+/** Dépenses en espèces d'un mois Kompte et leur total par sous-catégorie. */
+function cashSpentOf(ym) {
+  const spent = cashMoves(...monthPeriod(ym)).filter((e) => e.row.kind !== 'Revenu');
+  const bySub = new Map();
+  for (const e of spent) { const sub = subOf(e.row); const k = sub ? sub.id : ''; bySub.set(k, (bySub.get(k) || 0) + e.amount); }
+  return { spent, bySub };
+}
+/** Budgets espèces saisis pour un mois : dernière entrée de l'historique jusqu'à ce mois, sinon les budgets actuels. */
+function cashBudgetsFor(c, ym) {
+  const months = Object.keys(c.budgetHist).filter((m) => m <= ym).sort();
+  return months.length ? c.budgetHist[months[months.length - 1]] : c.budgets;
+}
+/** Premier mois dont le reste est reporté : novembre 2026 (demande de Max), ou le mois où le suivi a commencé s'il est après. */
+const CASH_CARRY_FROM = '2026-11';
+/** Report des budgets espèces jusqu'au mois ym (exclu), par sous-catégorie : il s'accumule de mois en mois,
+    reste positif ajouté, dépassement retiré. Une sous-catégorie sans budget ni report n'en a pas. */
+function cashCarry(c, ym) {
+  let m = c.start && periodOf(c.start) > CASH_CARRY_FROM ? periodOf(c.start) : CASH_CARRY_FROM;
+  const carry = {};
+  for (let guard = 0; m < ym && guard < 240; guard++, m = nextMonth(m)) {
+    const own = cashBudgetsFor(c, m);
+    const { bySub } = cashSpentOf(m);
+    for (const s of c.subs) {
+      const prev = carry[s.id] || 0;
+      if (!own[s.id] && !prev) continue;
+      carry[s.id] = prev + (own[s.id] || 0) - (bySub.get(s.id) || 0);
+    }
+  }
+  return carry;
 }
 /** Case « Espèces » de l'accueil : reste du budget espèces du mois et reste par sous-catégorie ; touche → onglet Espèces. */
 function cashHomeCard() {
   if (!cashCategory()) return '';
   const c = cashData();
-  const { ym, monthSpent, bySub, budgetTotal, subName } = cashMonth(c);
-  if (!budgetTotal && !c.start) return '';
+  const { ym, monthSpent, bySub, budgetTotal, subName, budgets } = cashMonth(c);
+  if (!Object.keys(budgets).length && !c.start) return '';
   const wallet = cashState().inWallet;
-  if (!budgetTotal) {
+  if (!Object.keys(budgets).length) {
     return `<button type="button" class="roundup-card cash-card" data-go="cash">
       <span class="ru-ico">💶</span>
       <span class="ru-body"><small>Espèces · dans ton porte-monnaie</small>
@@ -3045,8 +3084,8 @@ function cashHomeCard() {
     </button>`;
   }
   const rest = budgetTotal - monthSpent;
-  const subs = c.subs.filter((s) => c.budgets[s.id]).map((s) => {
-    const r = c.budgets[s.id] - (bySub.get(s.id) || 0);
+  const subs = c.subs.filter((s) => s.id in budgets).map((s) => {
+    const r = budgets[s.id] - (bySub.get(s.id) || 0);
     return `<span class="${r < 0 ? 'over' : ''}">${esc(subName(s.id))} <b>${r < 0 ? `dépassé de ${euro(-r)}` : euro(r)}</b></span>`;
   }).join('');
   return `<button type="button" class="roundup-card cash-card" data-go="cash">
@@ -3060,15 +3099,16 @@ function cashHomeCard() {
 
 function renderCash() {
   const { c, start, retraits, moves, ops, inWallet } = cashState();
-  const { ym, from, to, monthSpent, bySub, keys, budgetTotal, subName } = cashMonth(c);
+  const { ym, from, to, monthSpent, bySub, keys, budgetTotal, subName, budgets, carry, carryTotal } = cashMonth(c);
   const monthOut = retraits.filter((e) => e.due >= from && e.due < to).reduce((s, e) => s + e.amount, 0);
   const lines = keys.map((id) => {
-    const spent = bySub.get(id) || 0, budget = c.budgets[id] || 0;
-    const ratio = budget ? spent / budget : monthSpent ? spent / monthSpent : 0;
-    const over = budget && spent > budget;
+    const spent = bySub.get(id) || 0, budget = budgets[id] || 0, has = id in budgets;
+    const ratio = budget > 0 ? spent / budget : monthSpent ? spent / monthSpent : 0;
+    const over = has && spent > budget;
+    const report = has && carry[id] ? `<em class="carry-line">dont report ${carry[id] > 0 ? '+' : '−'}${euro(Math.abs(carry[id]))}</em>` : '';
     return `<div class="cash-split${over ? ' over' : ''}"><span>${esc(subName(id))}</span>
       <span class="bar"><i style="width:${Math.min(100, Math.round(ratio * 100))}%"></i></span>
-      <b>${euro(spent)}${budget ? `<small> / ${euro(budget)}</small>` : ''}${budget ? `<em class="rest">${over ? `dépassé de ${euro(spent - budget)}` : `reste ${euro(budget - spent)}`}</em>` : ''}</b></div>`;
+      <b>${euro(spent)}${has ? `<small> / ${euro(budget)}</small>` : ''}${has ? `<em class="rest">${over ? `dépassé de ${euro(spent - budget)}` : `reste ${euro(budget - spent)}`}</em>` : ''}${report}</b></div>`;
   }).join('');
   const history = [
     ...retraits.map((e) => ({ date: e.due, html: `<button type="button" class="row" data-item="${e.row.id}" data-due="${e.due}">
@@ -3100,7 +3140,7 @@ function renderCash() {
     <div class="metrics">
       <div class="metric"><small>Retiré ce mois-ci</small><b style="color:var(--green)">${euro(monthOut)}</b></div>
       <div class="metric"><small>Dépensé en espèces</small><b style="color:var(--red)">${euro(monthSpent)}</b>
-        ${budgetTotal ? `<span class="carry">Budget : ${euro(budgetTotal)}</span>` : ''}</div>
+        ${Object.keys(budgets).length ? `<span class="carry">Budget : ${euro(budgetTotal)}${carryTotal ? ` (dont report ${carryTotal > 0 ? '+' : '−'}${euro(Math.abs(carryTotal))})` : ''}</span>` : ''}</div>
     </div>
     <h2>Budgets et dépenses du mois</h2>
     <p class="note cash-period">${monthLabel(ym)} : du ${frDate(from)} au ${frDate(addDays(to, -1))}</p>
@@ -3116,14 +3156,20 @@ function renderCash() {
   ensureCashSetup().then((done) => { if (done) refresh(true); }).catch((e) => alertCash(e.message));
 }
 
-/** Budgets mensuels par sous-catégorie « En espèce » (propres au suivi des espèces, sans report). */
+/** Budgets mensuels par sous-catégorie « En espèce » (propres au suivi des espèces). Le reste du mois d'avant (ou son
+    dépassement) s'ajoute au budget saisi ; changer un budget vaut à partir du mois en cours (historique budgetHist). */
 function cashBudgetsSheet() {
   const c = cashData();
+  const { ym, carry } = cashMonth(c);
+  const own = cashBudgetsFor(c, ym);
+  const carryText = (id) => (carry[id] ? `<p class="hint">+ report du mois d’avant : ${carry[id] > 0 ? '+' : '−'}${euro(Math.abs(carry[id]))}</p>` : '');
   openSheet(`
     <h3>Budgets espèces</h3>
-    <p class="hint">Combien dépenser en liquide chaque mois, par sous-catégorie. Laisse vide pour ne pas fixer de budget.</p>
+    <p class="hint">Combien dépenser en liquide chaque mois, par sous-catégorie, à partir de ${monthLabel(ym)}. Laisse vide pour ne pas fixer de budget.
+      Ce qui reste à la fin du mois s’ajoute au mois suivant (un dépassement est retiré).</p>
     ${c.subs.map((s) => `<label class="field" for="kb-${esc(s.id)}">${esc(s.name)}</label>
-      <input class="input" id="kb-${esc(s.id)}" data-kbudget="${esc(s.id)}" inputmode="decimal" autocomplete="off" value="${c.budgets[s.id] ? amountText(c.budgets[s.id]) : ''}">`).join('')}
+      <input class="input" id="kb-${esc(s.id)}" data-kbudget="${esc(s.id)}" inputmode="decimal" autocomplete="off" value="${own[s.id] ? amountText(own[s.id]) : ''}">
+      ${carryText(s.id)}`).join('')}
     <p class="error-text"></p>
     <div class="actions">
       <button type="button" class="secondary" data-close>Annuler</button>
@@ -3138,6 +3184,11 @@ function cashBudgetsSheet() {
       if (cents < 0) throw new Error('Un budget ne peut pas être négatif.');
       if (cents > 0) budgets[input.dataset.kbudget] = cents;
     }
+    // Les mois passés gardent leur budget : on fige l'ancien (s'il n'y avait pas d'historique) et on note le nouveau pour ce mois.
+    const hist = { ...fresh.budgetHist };
+    if (!Object.keys(hist).length) hist[CASH_CARRY_FROM] = { ...fresh.budgets };
+    hist[ym] = budgets;
+    fresh.budgetHist = hist;
     fresh.budgets = budgets;
     await saveCash(fresh);
   });
