@@ -3023,8 +3023,8 @@ function cashState() {
 function cashMonth(c = cashData()) {
   const ym = currentMonth();
   const [from, to] = monthPeriod(ym);
-  const { spent: spentMonth, bySub } = cashSpentOf(ym);
-  const monthSpent = spentMonth.reduce((s, e) => s + e.amount, 0);
+  const { spent: spentMonth, bySub, adjusted } = cashSpentOf(ym, c);
+  const monthSpent = spentMonth.reduce((s, e) => s + e.amount, 0) + adjusted;
   const subName = (id) => { const x = c.subs.find((s) => s.id === id); return x ? x.name : 'Sans sous-catégorie'; };
   const own = cashBudgetsFor(c, ym), carry = cashCarry(c, ym);
   // Budget du mois = budget saisi + report (reste, ou dépassement, des mois d'avant), par sous-catégorie.
@@ -3038,12 +3038,20 @@ function cashMonth(c = cashData()) {
   const carryTotal = Object.entries(carry).filter(([id]) => id in budgets).reduce((s, [, v]) => s + v, 0);
   return { ym, from, to, spentMonth, monthSpent, bySub, keys, budgetTotal, subName, budgets, own, carry, carryTotal };
 }
-/** Dépenses en espèces d'un mois Kompte et leur total par sous-catégorie. */
-function cashSpentOf(ym) {
-  const spent = cashMoves(...monthPeriod(ym)).filter((e) => e.row.kind !== 'Revenu');
+/** Dépenses en espèces d'un mois Kompte et leur total par sous-catégorie. Une correction « Recompter » d'un budget
+    (op adjust avec sub) compte comme une dépense de ce budget (argent manquant) ou un retour (argent en plus) : adjusted. */
+function cashSpentOf(ym, c = cashData()) {
+  const [from, to] = monthPeriod(ym);
+  const spent = cashMoves(from, to).filter((e) => e.row.kind !== 'Revenu');
   const bySub = new Map();
   for (const e of spent) { const sub = subOf(e.row); const k = sub ? sub.id : ''; bySub.set(k, (bySub.get(k) || 0) + e.amount); }
-  return { spent, bySub };
+  let adjusted = 0;
+  for (const o of c.ops) {
+    if (o.kind !== 'adjust' || typeof o.sub !== 'string' || o.date < from || o.date >= to) continue;
+    bySub.set(o.sub, (bySub.get(o.sub) || 0) - o.cents);
+    adjusted -= o.cents;
+  }
+  return { spent, bySub, adjusted };
 }
 /** Budgets espèces saisis pour un mois : dernière entrée de l'historique jusqu'à ce mois, sinon les budgets actuels. */
 function cashBudgetsFor(c, ym) {
@@ -3059,7 +3067,7 @@ function cashCarry(c, ym) {
   const carry = {};
   for (let guard = 0; m < ym && guard < 240; guard++, m = nextMonth(m)) {
     const own = cashBudgetsFor(c, m);
-    const { bySub } = cashSpentOf(m);
+    const { bySub } = cashSpentOf(m, c);
     for (const s of c.subs) {
       const prev = carry[s.id] || 0;
       if (!own[s.id] && !prev) continue;
@@ -3108,7 +3116,7 @@ function renderCash() {
     const report = has && carry[id] ? `<em class="carry-line">dont report ${carry[id] > 0 ? '+' : '−'}${euro(Math.abs(carry[id]))}</em>` : '';
     return `<div class="cash-split${over ? ' over' : ''}"><span>${esc(subName(id))}</span>
       <span class="bar"><i style="width:${Math.min(100, Math.round(ratio * 100))}%"></i></span>
-      <b>${euro(spent)}${has ? `<small> / ${euro(budget)}</small>` : ''}${has ? `<em class="rest">${over ? `dépassé de ${euro(spent - budget)}` : `reste ${euro(budget - spent)}`}</em>` : ''}${report}</b></div>`;
+      <b>${euro(spent)}${has ? `<small> / ${euro(budget)}</small>` : ''}${has ? `<em class="rest">${over ? `dépassé de ${euro(spent - budget)}` : `reste ${euro(budget - spent)}`}</em>` : ''}${report}${has ? `<button type="button" class="recount-sub" data-recount-sub="${esc(id)}">🔄 Recompter</button>` : ''}</b></div>`;
   }).join('');
   const history = [
     ...retraits.map((e) => ({ date: e.due, html: `<button type="button" class="row" data-item="${e.row.id}" data-due="${e.due}">
@@ -3120,7 +3128,7 @@ function renderCash() {
         <span class="sub">${sub ? esc(sub.name) : 'En espèce'} · ${frDate(e.due)}</span></span>
         <span class="amount ${plus ? 'plus' : 'minus'}">${plus ? '+' : '−'}${euro(e.amount)}</span></button>` }; }),
     ...ops.map((o) => ({ date: o.date, html: `<button type="button" class="row" data-cash-op="${esc(o.id)}">
-        <span class="cash-ico">🔄</span><span class="body"><span class="title">Recompté</span><span class="sub">Correction · ${frDate(o.date)}</span></span>
+        <span class="cash-ico">🔄</span><span class="body"><span class="title">Recompté${typeof o.sub === 'string' ? ` · ${esc(subName(o.sub))}` : ''}</span><span class="sub">Correction · ${frDate(o.date)}</span></span>
         <span class="amount ${o.cents >= 0 ? 'plus' : 'minus'}">${o.cents >= 0 ? '+' : '−'}${euro(Math.abs(o.cents))}</span></button>` })),
   ].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0)).slice(0, 80).map((h) => h.html).join('');
   const oldCount = retraits.filter((e) => e.due < start).length;
@@ -3241,6 +3249,36 @@ function cashRecountSheet(op = null) {
   const del = form.querySelector('#k-delete');
   if (del) del.addEventListener('click', () => deleteCashOp(op, form));
 }
+/** Recompter un budget espèces (une enveloppe) : ce qu'il reste vraiment ; l'écart corrige le reste du budget
+    (donc son report) et le porte-monnaie (op adjust avec sub, datée d'aujourd'hui). */
+function cashSubRecountSheet(subId) {
+  const c = cashData();
+  const { budgets, bySub, subName } = cashMonth(c);
+  if (!(subId in budgets)) return;
+  const rest = budgets[subId] - (bySub.get(subId) || 0);
+  openSheet(`
+    <h3>Recompter « ${esc(subName(subId))} »</h3>
+    <p class="hint">Kompte pense qu’il reste <b>${euro(rest)}</b> dans ce budget. Compte ce qu’il y a vraiment dans l’enveloppe :
+      Kompte corrige l’écart sur ce budget et sur le porte-monnaie.</p>
+    <label class="field" for="k-sub-real">Ce qu’il reste vraiment (€)</label>
+    <input class="input big" id="k-sub-real" inputmode="decimal" autocomplete="off">
+    <p class="error-text"></p>
+    <div class="actions">
+      <button type="button" class="secondary" data-close>Annuler</button>
+      <button type="submit" class="primary">Enregistrer</button>
+    </div>`, async (form) => {
+    const text = form.querySelector('#k-sub-real').value.trim();
+    if (!text) throw new Error('Indique ce qu’il reste dans l’enveloppe.');
+    const real = parseAmount(text);
+    if (real < 0) throw new Error('Une enveloppe ne peut pas être négative.');
+    const fresh = cashData();
+    const now = cashMonth(fresh);
+    const diff = real - (now.budgets[subId] - (now.bySub.get(subId) || 0));
+    if (!diff) return;
+    fresh.ops = [...fresh.ops, { id: String(newId()), date: todayIso(), cents: diff, kind: 'adjust', sub: subId }];
+    await saveCash(fresh);
+  });
+}
 /** Sous-catégories de la catégorie partagée « En espèce » (les mêmes que dans « Ajouter » et sur le PC). */
 function cashSubsSheet() {
   const c = cashData();
@@ -3313,6 +3351,8 @@ function cashClick(t) {
   }
   if (t.closest('#c-budgets')) { cashBudgetsSheet(); return true; }
   if (t.closest('#c-recount')) { cashRecountSheet(); return true; }
+  const subRecount = t.closest('[data-recount-sub]');
+  if (subRecount) { cashSubRecountSheet(subRecount.dataset.recountSub); return true; }
   if (t.closest('#c-subs')) { cashSubsSheet(); return true; }
   if (t.closest('#c-link')) { cashLinkSheet(); return true; }
   if (t.closest('#c-retrait')) {

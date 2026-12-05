@@ -751,3 +751,5 @@ textarea.input { resize: vertical; font: inherit; font-size: 16px; line-height: 
   color: var(--text, inherit); font-weight: 700; }
 .row .done-box.on { border-color: var(--green); color: var(--green); }
 .cash-split b .carry-line { display: block; text-align: right; font-style: normal; font-weight: 400; font-size: 11px; color: var(--muted); }
+.cash-split b .recount-sub { display: block; margin: 6px 0 0 auto; border: 1px solid var(--muted); border-radius: 8px; background: transparent;
+  color: var(--text); font-size: 12px; font-weight: 600; padding: 4px 8px; }
