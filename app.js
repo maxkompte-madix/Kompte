@@ -2494,26 +2494,51 @@ function quickCalc(line) {
 function isSavings(cat, kind) { return (kind === 'Dépense' || kind === 'Revenu') && category(cat).savings; }
 
 // ----------------------------------------------------- calculs (= kompte.py)
+/** Échéances fixes cochées « Fait » avant leur date (réglage partagé « fixed_done ») : {"montant fixe|AAAA-MM": date}. */
+function fixedDone() {
+  const raw = state.all && state.all.kv.fixed_done;
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [key, value] of Object.entries(raw)) {
+    if (/^\d+\|\d{4}-\d{2}$/.test(key) && typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) out[key] = value;
+  }
+  return out;
+}
+/** Coche ou décoche « Fait » (date = aujourd'hui) pour l'échéance d'un montant fixe ce mois civil-là. */
+async function setFixedDone(groupId, month, done) {
+  const value = { ...fixedDone() };
+  const key = `${groupId}|${month}`;
+  if (done) value[key] = todayIso(); else delete value[key];
+  state.all.kv.fixed_done = value;
+  await check(sb.from('kv_settings').upsert({ key: 'fixed_done', value }, { onConflict: 'user_id,key' }));
+}
+
+/** Échéances des montants fixes sur [start, end). Une échéance cochée « Fait » avant sa date prend la date où elle a été
+    faite (due) : elle touche le solde ce jour-là et n'est plus « à venir » ; planned garde la date prévue. */
 function fixedEvents(start, end) {
   const D = state.data;
   const overrides = new Map(D.fixed_overrides.map((o) => [`${o.group_id}|${o.month}`, o.amount_cents]));
+  const doneMap = fixedDone();
   const groups = new Map(D.fixed_groups.map((g) => [g.id, g]));
   const out = [];
   for (const v of D.fixed_versions) {
     const g = groups.get(v.group_id);
     if (!g) continue;
     let ym = start.slice(0, 7) > v.start_month ? start.slice(0, 7) : v.start_month;
-    let last = nextMonth(end.slice(0, 7));
+    // Deux mois de plus : une échéance prévue après « end » peut avoir été faite avant.
+    let last = nextMonth(nextMonth(nextMonth(end.slice(0, 7))));
     if (v.end_month && v.end_month < last) last = v.end_month;
     while (ym < last) {
-      const due = dueInMonth(ym, v.day_of_month);
+      const planned = dueInMonth(ym, v.day_of_month);
+      const done = doneMap[`${g.id}|${ym}`];
+      const due = done && done < planned ? done : planned;
       if (start <= due && due < end) {
         const override = overrides.has(`${g.id}|${ym}`) ? overrides.get(`${g.id}|${ym}`) : null;
         const value = override === null ? v.amount_cents : override;
         if (value > 0) {
           out.push({ row: { id: -g.id, title: g.title, category: g.category, kind: g.kind, frequency: 'Mensuelle',
                             installments: 1, base_amount: v.amount_cents, override, received: g.received,
-                            compte_id: g.compte_id, vers_compte_id: g.vers_compte_id }, due, amount: value });
+                            compte_id: g.compte_id, vers_compte_id: g.vers_compte_id }, due, planned, amount: value });
         }
       }
       ym = nextMonth(ym);
@@ -3880,6 +3905,21 @@ function renderFixed() {
   const rank = new Map((Array.isArray(order) ? order : []).map((id, i) => [id, i]));
   const place = (g) => (rank.has(g.id) ? rank.get(g.id) : -1);
   const groups = [...state.data.fixed_groups].sort((a, b) => place(a) - place(b) || b.id - a.id);
+  // Case « Fait » : dépenses fixes du mois Kompte en cours pas encore passées (ou déjà cochées, pour décocher).
+  const today = todayIso(), doneMap = fixedDone();
+  const due = new Map();
+  for (const e of fixedEvents(...monthPeriod(currentMonth()))) {
+    const key = `${-e.row.id}|${e.planned.slice(0, 7)}`;
+    if (e.row.kind === 'Dépense' && (e.planned > today || doneMap[key]) && !due.has(-e.row.id)) due.set(-e.row.id, { e, key, done: doneMap[key] });
+  }
+  const day = (iso) => `${+iso.slice(8, 10)} ${MONTHS[+iso.slice(5, 7) - 1]}`;
+  const doneLine = (g) => {
+    const x = due.get(g.id);
+    if (!x) return '';
+    return x.done
+      ? `<span class="done-line"><span class="done-box on" data-done="${x.key}" data-on="1">☑ Fait</span> le ${day(x.done)} · prévu le ${day(x.e.planned)}</span>`
+      : `<span class="done-line"><span class="done-box" data-done="${x.key}">☐ Fait</span> avant le ${day(x.e.planned)}</span>`;
+  };
   const rows = groups.map((g) => {
     const version = state.data.fixed_versions.filter((v) => v.group_id === g.id && v.start_month <= ym
       && (!v.end_month || v.end_month > ym)).sort((a, b) => (a.start_month < b.start_month ? 1 : -1))[0];
@@ -3887,7 +3927,7 @@ function renderFixed() {
     return `<button type="button" class="row" data-fixed="${g.id}">
         ${catIcon(g.category)}
         <span class="body"><span class="title">${esc(g.title)}</span>
-          <span class="sub">${esc(g.category)}${subOf({ id: -g.id, category: g.category }) ? ` · ${esc(subOf({ id: -g.id, category: g.category }).name)}` : ''}${transferNote(g) ? ` · ${esc(transferNote(g))}` : ''}${version ? ` · le ${version.day_of_month} du mois` : ''}</span></span>
+          <span class="sub">${esc(g.category)}${subOf({ id: -g.id, category: g.category }) ? ` · ${esc(subOf({ id: -g.id, category: g.category }).name)}` : ''}${transferNote(g) ? ` · ${esc(transferNote(g))}` : ''}${version ? ` · le ${version.day_of_month} du mois` : ''}</span>${doneLine(g)}</span>
         ${version ? `<span class="amount ${plus ? 'plus' : 'minus'}">${plus ? '+' : '−'}${euro(version.amount_cents)}</span>`
     : '<span class="sub">Pas actif ce mois-ci</span>'}
       </button>`;
@@ -3896,7 +3936,8 @@ function renderFixed() {
     <h2>Montants fixes</h2>
     <button type="button" class="primary wide" id="add-fixed">+ Ajouter un montant fixe</button>
     <div class="list">${rows || '<p class="empty">Aucun montant fixe enregistré.</p>'}</div>
-    <p class="note">Touche un montant fixe pour le modifier, changer un seul mois ou l'arrêter.</p>`;
+    <p class="note">Touche un montant fixe pour le modifier, changer un seul mois ou l'arrêter.
+      « ☐ Fait » : le paiement ou le retrait est déjà fait avant sa date ; il est retiré du solde aujourd'hui.</p>`;
 }
 
 // ------------------------------------------------------ épargne (= accounts_page du PC)
@@ -5049,6 +5090,17 @@ document.addEventListener('click', async (event) => {
   if (savingRow) {
     const account = state.data.savings_accounts.find((a) => a.id === Number(savingRow.dataset.saving));
     if (account) savingSheet(account);
+    return;
+  }
+  const doneBox = t.closest('[data-done]');
+  if (doneBox) {
+    const [groupId, month] = doneBox.dataset.done.split('|');
+    const on = !doneBox.dataset.on;
+    try {
+      await setFixedDone(Number(groupId), month, on);
+      toast(on ? 'Fait : retiré du solde aujourd’hui.' : 'Remis à sa date prévue.');
+    } catch (err) { toast(err.message); }
+    render();
     return;
   }
   const fixedRow = t.closest('[data-fixed]');

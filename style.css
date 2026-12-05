@@ -744,3 +744,9 @@ textarea.input { resize: vertical; font: inherit; font-size: 16px; line-height: 
 .info-pop b { color: var(--text); }
 .check-adjust { margin-top: 12px; padding-top: 4px; border-top: 1px solid var(--line); }
 .check-adjust .adjust-actions { flex-wrap: wrap; gap: 8px; margin: 4px 0 10px; }
+
+/* Case « Fait » des montants fixes (v96) */
+.row .done-line { display: block; margin-top: 6px; color: var(--muted); font-size: 12px; }
+.row .done-box { display: inline-block; border: 1px solid var(--muted); border-radius: 8px; padding: 4px 8px; margin-right: 4px;
+  color: var(--text, inherit); font-weight: 700; }
+.row .done-box.on { border-color: var(--green); color: var(--green); }
