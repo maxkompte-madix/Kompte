@@ -3116,7 +3116,7 @@ function renderCash() {
     const report = has && carry[id] ? `<em class="carry-line">dont report ${carry[id] > 0 ? '+' : '−'}${euro(Math.abs(carry[id]))}</em>` : '';
     return `<div class="cash-split${over ? ' over' : ''}"><span>${esc(subName(id))}</span>
       <span class="bar"><i style="width:${Math.min(100, Math.round(ratio * 100))}%"></i></span>
-      <b>${euro(spent)}${has ? `<small> / ${euro(budget)}</small>` : ''}${has ? `<em class="rest">${over ? `dépassé de ${euro(spent - budget)}` : `reste ${euro(budget - spent)}`}</em>` : ''}${report}${has ? `<button type="button" class="recount-sub" data-recount-sub="${esc(id)}">🔄 Recompter</button>` : ''}</b></div>`;
+      <b>${has ? `<span class="rest-main">${over ? `Dépassé de ${euro(spent - budget)}` : `Reste ${euro(budget - spent)}`}</span><em class="spent-line">${euro(spent)} / ${euro(budget)}</em>` : euro(spent)}${report}${has ? `<button type="button" class="recount-sub" data-recount-sub="${esc(id)}">🔄 Recompter</button>` : ''}</b></div>`;
   }).join('');
   const history = [
     ...retraits.map((e) => ({ date: e.due, html: `<button type="button" class="row" data-item="${e.row.id}" data-due="${e.due}">
