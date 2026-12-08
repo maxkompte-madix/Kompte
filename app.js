@@ -601,7 +601,8 @@ function cardConf(compteId) {
 }
 /** Vrai pour une dépense payée avec la carte à débit différé de son compte. */
 function isCard(row) {
-  if (row.id < 0 || row.kind !== 'Dépense') return false;
+  // Achat, ou remboursement reçu sur la carte (revenu) : les deux passent au prochain prélèvement de la carte.
+  if (row.id < 0 || (row.kind !== 'Dépense' && row.kind !== 'Revenu')) return false;
   const c = cardConf(row.compte_id);
   return !!c && c.items.has(row.id);
 }
@@ -672,7 +673,9 @@ function stillToCome() {
 }
 /** Revenus du mois en cours pas encore reçus : pas comptés dans le disponible, affichés à part ({total, events}). */
 function stillToReceive() {
-  const events = stillToCome().filter((e) => e.row.kind === 'Revenu').sort((a, b) => (a.due < b.due ? -1 : 1));
+  const today = todayIso(); // un remboursement déjà reçu sur la carte compte déjà dans le disponible
+  const events = stillToCome().filter((e) => e.row.kind === 'Revenu' && !(isCard(e.row) && e.due <= today))
+    .sort((a, b) => (a.due < b.due ? -1 : 1));
   return { total: events.reduce((t, e) => t + e.amount, 0), events };
 }
 /** Ligne sous le disponible : « + 600,67 € à recevoir (Loyer, le 1er décembre) : pas compté, attend d'être reçu ». */
@@ -686,7 +689,11 @@ function toReceiveLine() {
     (prélèvement carte du mois compris) (= available_money du PC). */
 function rawAvailable(balance) {
   let planned = 0;
-  for (const e of stillToCome()) if (e.row.kind === 'Dépense') planned += e.amount;
+  const today = todayIso();
+  for (const e of stillToCome()) {
+    if (e.row.kind === 'Dépense') planned += e.amount;
+    else if (isCard(e.row) && e.due <= today) planned -= e.amount; // remboursement déjà reçu sur la carte : sûr
+  }
   return [balance - planned, addDays(monthPeriod(currentMonth())[1], -1)];
 }
 /** Disponible moins le coussin, qui ne le fait jamais passer sous zéro (voir cushionKept). */
@@ -812,8 +819,8 @@ function nextMonthPreview(balance) {
   const p = { ym, end: balance, fixedIn: 0, otherIn: 0, card: 0, fixedOut: 0, otherOut: 0, cardEvents, debit: '' };
   for (const e of stillToCome()) p.end += signed(e);
   for (const e of events) {
-    if (e.row.kind === 'Revenu') { if (e.row.id < 0) p.fixedIn += e.amount; else p.otherIn += e.amount; }
-    else if (isCard(e.row) && e.due <= today) p.card += e.amount;
+    if (isCard(e.row) && e.due <= today) p.card -= signed(e); // remboursement carte : baisse le prélèvement
+    else if (e.row.kind === 'Revenu') { if (e.row.id < 0) p.fixedIn += e.amount; else p.otherIn += e.amount; }
     else if (e.row.id < 0) p.fixedOut += e.amount;
     else p.otherOut += e.amount;
   }
@@ -1840,9 +1847,9 @@ function matchBank(ops, cardOps = []) {
     const from = dates[0], to = dates[dates.length - 1];
     const lines = [], spare = [];
     for (const e of occurrences(addDays(from, -32), addDays(to, 32))) {
-      const line = { date: e.due, cents: -e.amount, label: e.row.title, row: e.row };
+      const line = { date: e.due, cents: signed(e), label: e.row.title, row: e.row };
       if (isCard(e.row)) lines.push(line);
-      else if (e.row.kind === 'Dépense' && e.row.id > 0 && !e.row.received) spare.push(line);
+      else if (e.row.id > 0 && !e.row.received && e.row.vers_compte_id == null && !isSavings(e.row.category, e.row.kind)) spare.push(line);
     }
     const p = pairBank(cardOps, lines, spare);
     paidByCard = new Set(p.rescued.map((u) => `${u.kompte.row.id}|${u.kompte.date}`));
@@ -2254,7 +2261,7 @@ function cardCycleTotals(cardOps) {
   const dates = cardOps.map((o) => o.date).sort(), today = todayIso();
   for (const e of occurrences(addDays(dates[0], -40), addDays(dates[dates.length - 1], 40))) {
     const d = isCard(e.row) && e.due <= today ? cardDebit(conf, e.due) : null;
-    if (d && totals[d]) totals[d][1] += e.amount;
+    if (d && totals[d]) totals[d][1] -= signed(e);
   }
   return Object.keys(totals).sort().map((d) => [d, totals[d][0], totals[d][1]]);
 }
@@ -3980,7 +3987,7 @@ function cardStatements(ym, chosen = [], needle = '') {
     const first = addDays(dueInMonth(monthShift(cycleEnd, -1).slice(0, 7), conf.cutoff), 1);
     const g = groups[debit] = groups[debit] || { start: first, end: cycleEnd, debit, rows: [], total: 0 };
     g.rows.push(e);
-    g.total += e.amount;
+    g.total -= signed(e); // remboursement : en moins
   }
   return Object.keys(groups).sort().filter((k) => shown.has(k)).map((k) => groups[k]);
 }
@@ -3988,13 +3995,13 @@ function cardStatementsHtml(list) {
   if (!list.length) return '<p class="empty">Aucun achat carte ce mois-ci.</p>';
   const today = todayIso();
   return list.map((st) => `<div class="card-head"><span>Relevé du ${frDate(st.start)} au ${frDate(st.end)}</span>
-      <span class="minus">−${euro(st.total)}</span></div>
+      <span class="${st.total > 0 ? 'minus' : 'plus'}">${st.total > 0 ? '−' : '+'}${euro(Math.abs(st.total))}</span></div>
     <p class="hint">${st.debit <= today ? 'Prélevé' : 'Sera prélevé'} le ${frDate(st.debit)} · ${st.rows.length} achat${st.rows.length > 1 ? 's' : ''}</p>
     <div class="list">${[...st.rows].sort((a, b) => (a.due < b.due ? -1 : a.due > b.due ? 1 : 0)).map((e) => {
       const sub = subOf(e.row);
       return `<button type="button" class="row" data-item="${e.row.id}" data-due="${e.due}">${catIcon(e.row.category)}
         <span class="body"><span class="title">${esc(e.row.title)}</span><span class="sub">${esc(e.row.category)} · ${frDate(e.due)}${sub ? ` · ${esc(sub.name)}` : ''}</span></span>
-        <span class="amount minus">−${euro(e.amount)}</span></button>`;
+        <span class="amount ${e.row.kind === 'Revenu' ? 'plus">+' : 'minus">−'}${euro(e.amount)}</span></button>`;
     }).join('')}</div>`).join('');
 }
 /** Dépenses « En espèce » du mois, hors totaux (le retrait y compte déjà). */
@@ -4534,8 +4541,14 @@ function wirePickers(form, split = false) {
     const b = e.target.closest('button[data-kind]');
     if (!b || b.disabled) return;
     form.querySelectorAll('#f-kind button').forEach((x) => x.classList.toggle('on', x === b));
+    // Carte à débit différé : cochée d'office pour une dépense, jamais pour un revenu (un remboursement se coche à la main).
+    const card = form.querySelector('#f-card'), cardText = form.querySelector('#f-card-text');
+    if (card && card.dataset.auto === '1') card.checked = b.dataset.kind === 'Dépense';
+    if (cardText) cardText.textContent = b.dataset.kind === 'Revenu' ? 'Remboursé sur la carte (débit différé)' : 'Payé par carte (débit différé)';
     refreshAccount();
   });
+  const cardBox = form.querySelector('#f-card');
+  if (cardBox) cardBox.addEventListener('change', () => { cardBox.dataset.auto = '0'; });
   form.querySelector('#cats').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-cat]');
     if (!b) return;
@@ -4799,8 +4812,9 @@ function transactionSheet(item, preset = null) {
       <div class="segmented sub" id="f-sub"></div>
     </div>
     ${targetField(editing ? item.vers_compte_id : null)}
-    ${cardConf(state.compte) ? `<label class="check" id="f-card-box"><input type="checkbox" id="f-card"
-      ${(editing ? cardConf(state.compte).items.has(item.id) : !(preset && preset.card === false)) ? 'checked' : ''}> Payé par carte (débit différé)</label>` : ''}
+    ${cardConf(state.compte) ? `<label class="check" id="f-card-box"><input type="checkbox" id="f-card" data-auto="${editing || (preset && preset.card !== undefined) ? 0 : 1}"
+      ${(editing ? cardConf(state.compte).items.has(item.id) : preset && preset.card !== undefined ? preset.card : kind === 'Dépense') ? 'checked' : ''}>
+      <span id="f-card-text">${kind === 'Revenu' ? 'Remboursé sur la carte (débit différé)' : 'Payé par carte (débit différé)'}</span></label>` : ''}
     <label class="field" for="f-date">${split ? 'Date du premier paiement' : 'Date'}</label>
     <input class="input" id="f-date" type="date" value="${editing ? item.first_date : (preset && preset.date) || todayIso()}">
     ${split ? `<label class="field" for="f-count">Nombre de mensualités</label>
@@ -4837,7 +4851,7 @@ function transactionSheet(item, preset = null) {
     const fields = { title, kind: kindValue, category: catValue, total_cents: total, first_date: due,
                      vers_compte_id: chosenTarget(form, accountId) };
     const cardBox = form.querySelector('#f-card');
-    const paidByCard = !!cardBox && cardBox.checked && kindValue === 'Dépense' && accountId === null && fields.vers_compte_id === null;
+    const paidByCard = !!cardBox && cardBox.checked && accountId === null && fields.vers_compte_id === null;
     const pocketSplit = accountId === null ? null : chosenPocket(form, total); // vérifiée avant d'enregistrer
     const subOn = form.querySelector('#f-sub .on');
     const sub = subOn ? subOn.dataset.sub : null;
