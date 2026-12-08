@@ -1627,7 +1627,9 @@ async function saveFile(file) {
 // ------------------------------------------------- vérification avec la banque
 // Lecture d'un relevé téléchargé sur le site de la banque (OFX, QIF ou CSV), puis rapprochement automatique
 // avec les opérations de Kompte : même montant, dates à 4 jours près. Rien n'est enregistré par l'import.
-const checkState = { compte: null, files: [], error: '', bank: '', card: '', notYet: {} };
+const checkState = { compte: null, files: [], error: '', bank: '', bankDay: '', card: '', notYet: {} };
+/** Jour du solde de la banque saisi (= check_bank_day du PC) : celui du relevé repris, sinon aujourd'hui. */
+const checkBankDay = () => (checkState.bankDay && checkState.bankDay < todayIso() ? checkState.bankDay : todayIso());
 /** Clé d'une ligne de Kompte dans Vérifier (= check_key du PC) : total carte « card|date », sinon « id|date ». */
 const checkKey = (l) => (l.card ? `card|${l.date}` : `${l.row.id}|${l.date}`);
 /** Lignes classées « pas encore passé à la banque » (= not_yet_lines du PC) : déjà passées pour Kompte (date ≤ aujourd'hui). */
@@ -1875,12 +1877,15 @@ function matchBank(ops, cardOps = []) {
 
 /** État du compte la veille du début du mois prochain (= bank_projection du PC), d'après le solde de la banque
     aujourd'hui et l'en-cours de la carte à débit différé (positif ; null = celui de Kompte). */
-function bankProjection(bank, card = null) {
+function bankProjection(bank, card = null, bankDay = null) {
   const today = todayIso(), tomorrow = addDays(today, 1);
+  // Jour du solde de la banque (relevé de la veille, par ex.) : ce qui se passe après dans Kompte est encore à venir pour elle.
+  const day = bankDay && bankDay < today ? bankDay : today;
   const periodEnd = monthPeriod(currentMonth())[1];
   let plannedIn = 0, plannedOut = 0;
-  for (const e of balanceEvents(tomorrow, periodEnd)) {
-    if (isCard(e.row) && e.due <= today) continue; // achat déjà fait : compté dans l'en-cours carte
+  for (const e of balanceEvents(addDays(day, 1), periodEnd)) {
+    // Achat carte déjà fait mais pas encore prélevé : compté dans l'en-cours carte.
+    if (isCard(e.row) && e.due <= today && debitDate(e.row, e.due) > today) continue;
     if (e.row.kind === 'Revenu') plannedIn += e.amount; else plannedOut += e.amount;
   }
   const pending = pendingByDate().map(([d, v]) => [d, v]);
@@ -1894,13 +1899,20 @@ function bankProjection(bank, card = null) {
   }
   const cardIn = pending.filter(([d]) => d < periodEnd).reduce((s, [, v]) => s + v, 0);
   const cardAfter = pending.filter(([d, v]) => d >= periodEnd && v);
-  const notYet = notYetSum(today); // passé pour Kompte, pas encore à la banque : encore à venir pour elle
+  const notYet = notYetSum(day); // passé pour Kompte, pas encore à la banque : encore à venir pour elle
   const end = bank + plannedIn - plannedOut + cardIn + notYet;
   const balance = getBalance();
-  const kompteEnd = balance === null ? null
-    : balance + plannedIn - plannedOut + pendingByDate().filter(([d]) => d < periodEnd).reduce((s, [, v]) => s + v, 0);
-  return { day: addDays(periodEnd, -1), end, bank, plannedIn, plannedOut, cardIn, cardAfter, kompteEnd, notYet,
-           kompteBalance: balance, gapBalance: balance === null ? null : bank - (balance - notYet), gapCard, cardKompte };
+  let kompteEnd = null;
+  if (balance !== null) {
+    kompteEnd = balance + pendingByDate().filter(([d]) => d < periodEnd).reduce((s, [, v]) => s + v, 0);
+    for (const e of balanceEvents(tomorrow, periodEnd)) {
+      if (isCard(e.row) && e.due <= today) continue;
+      kompteEnd += signed(e);
+    }
+  }
+  const kompteAt = balance === null ? null : balanceAt(day); // Kompte le jour du solde de la banque
+  return { day: addDays(periodEnd, -1), bankDay: day, end, bank, plannedIn, plannedOut, cardIn, cardAfter, kompteEnd, notYet,
+           kompteBalance: kompteAt, gapBalance: kompteAt === null ? null : bank - (kompteAt - notYet), gapCard, cardKompte };
 }
 
 function checkLine(date, label, cents, extra = '') {
@@ -1918,9 +1930,10 @@ function projectionHtml() {
     bank = parseAmount(st.bank);
     if (st.card && cardConf(state.compte)) card = Math.abs(parseAmount(st.card));
   } catch (e) { return '<p class="error-text">Montant non compris.</p>'; }
-  const p = bankProjection(bank, card);
-  const detail = [`Solde à la banque aujourd’hui : ${euro(p.bank)}`];
-  if (p.plannedIn || p.plannedOut) detail.push(`Prévu dans Kompte d’ici là : +${euro(p.plannedIn)} de revenus, −${euro(p.plannedOut)} de dépenses`);
+  const p = bankProjection(bank, card, checkBankDay());
+  const late = p.bankDay < todayIso();
+  const detail = [`Solde à la banque ${late ? `le ${frDate(p.bankDay)}` : 'aujourd’hui'} : ${euro(p.bank)}`];
+  if (p.plannedIn || p.plannedOut) detail.push(`${late ? `Dans Kompte depuis le ${frDate(addDays(p.bankDay, 1))} et prévu d’ici là` : 'Prévu dans Kompte d’ici là'} : +${euro(p.plannedIn)} de revenus, −${euro(p.plannedOut)} de dépenses`);
   if (roundupConf() && roundupConf().virtual && roundupPocket()) {
     detail.push(`Épargne virtuelle (arrondis) : ${euro(roundupPocket())}, restés sur le compte : la banque les compte, c’est normal`);
   }
@@ -1945,7 +1958,7 @@ function projectionHtml() {
     if (!gap) compare = '<p class="hint"><b style="color:var(--green)">✔ Kompte prévoit exactement la même chose.</b></p>';
     else {
       const hints = [];
-      if (p.gapBalance) hints.push(`Solde du jour : la banque affiche ${euro(p.bank)}, Kompte ${euro(p.kompteBalance - p.notYet)}${p.notYet ? ' (sans ce qui n’est pas encore passé)' : ''} (${signedEuro(p.gapBalance)}). `
+      if (p.gapBalance) hints.push(`${late ? `Solde du ${frDate(p.bankDay)}` : 'Solde du jour'} : la banque affiche ${euro(p.bank)}, Kompte ${euro(p.kompteBalance - p.notYet)}${p.notYet ? ' (sans ce qui n’est pas encore passé)' : ''} (${signedEuro(p.gapBalance)}). `
         + (p.gapBalance < 0 ? 'Une dépense manque peut-être dans Kompte.' : 'Un revenu manque peut-être, ou une dépense a été notée en trop.'));
       if (p.gapCard) hints.push(`En-cours carte : ${signedEuro(p.gapCard)} (voir ci-dessus).`);
       hints.push('Importe les relevés ci-dessous pour retrouver l’opération.');
@@ -1978,7 +1991,7 @@ function adjustGaps(p) {
     Le plus petit groupe possible (16 opérations au plus, les plus récentes). [] si rien ne colle. */
 function adjustSuspects(g) {
   if (g.part !== 'account') return [];
-  const today = todayIso();
+  const today = checkBankDay(); // jour du solde de la banque
   const cands = balanceEvents(addDays(today, -3), addDays(today, 1))
     .filter((e) => !isCard(e.row) && debitDate(e.row, e.due) <= today)
     .map((e) => ({ date: debitDate(e.row, e.due), cents: signed(e), label: e.row.title, row: e.row }))
@@ -2023,7 +2036,7 @@ function currentProjection() {
   if (!checkState.bank) return null;
   try {
     const card = checkState.card && cardConf(state.compte) ? Math.abs(parseAmount(checkState.card)) : null;
-    return bankProjection(parseAmount(checkState.bank), card);
+    return bankProjection(parseAmount(checkState.bank), card, checkBankDay());
   } catch (e) { return null; }
 }
 /** « J'ai trouvé l'erreur » : ajouter l'opération oubliée (préremplie) ou corriger une opération (Opérations). */
@@ -2035,7 +2048,7 @@ function adjustFoundSheet(g) {
       <button type="button" class="primary" data-adjust-add="${g.part}">➕ Ajouter l’opération oubliée</button>
       <button type="button" class="secondary" data-adjust-ops>✏️ Corriger ou supprimer une opération</button>
     </div>
-    <p class="hint">Ajouter : ${g.kind === 'Dépense' ? 'une dépense' : 'un revenu'} de ${euro(g.amount)}${g.card ? ' payée par carte' : ''}, datée d’aujourd’hui (modifiable).
+    <p class="hint">Ajouter : ${g.kind === 'Dépense' ? 'une dépense' : 'un revenu'} de ${euro(g.amount)}${g.card ? ' payée par carte' : ''}, ${checkBankDay() < todayIso() ? `datée du ${frDate(checkBankDay())}, jour du solde de la banque` : 'datée d’aujourd’hui'} (modifiable).
       Corriger : ouvre les Opérations du mois pour retrouver celle qui est fausse ou en double.</p>
     <p class="error-text"></p>
     <div class="actions"><button type="button" class="secondary" data-close>Annuler</button></div>`, async () => {});
@@ -2043,7 +2056,7 @@ function adjustFoundSheet(g) {
 /** « Je n'ai pas trouvé » : ajoute « Ajustement vérification » aujourd'hui et une note pour la prochaine fois. */
 function adjustAutoSheet(g, p) {
   const cat = adjustCategory();
-  const today = todayIso();
+  const today = checkBankDay(); // l'écart est celui du jour du solde de la banque
   const signed = g.kind === 'Dépense' ? -g.amount : g.amount;
   const sus = adjustSuspects(g);
   openSheet(`
@@ -2053,7 +2066,7 @@ function adjustAutoSheet(g, p) {
       ajuster les compterait deux fois quand ${sus.length > 1 ? 'elles passeront' : 'elle passera'}.</p>
     <div class="actions"><button type="button" class="primary" data-adjust-notyet>⏳ Classer « pas encore prélevé »</button></div>` : ''}
     <p class="hint">Kompte ajoute <b>« ${ADJUST_TITLE} »</b> : ${g.kind === 'Dépense' ? 'dépense' : 'revenu'} de <b>${euro(g.amount)}</b>
-      (${esc(cat)}${g.card ? ', payée par carte' : ''}) datée d’aujourd’hui, et une note pour la prochaine vérification.</p>
+      (${esc(cat)}${g.card ? ', payée par carte' : ''}) ${today < todayIso() ? `datée du ${frDate(today)}, jour du solde de la banque` : 'datée d’aujourd’hui'}, et une note pour la prochaine vérification.</p>
     <label class="field" for="adj-note">Note (facultatif)</label>
     <textarea class="input" id="adj-note" rows="3" placeholder="Piste à revoir, opération suspecte…"></textarea>
     <p class="error-text"></p>
@@ -2336,7 +2349,7 @@ function checkResult() {
 }
 
 function renderCheck() {
-  if (checkState.compte !== state.compte) Object.assign(checkState, { compte: state.compte, files: [], error: '', bank: '', card: '', allMonths: false, notYet: {} });
+  if (checkState.compte !== state.compte) Object.assign(checkState, { compte: state.compte, files: [], error: '', bank: '', bankDay: '', card: '', allMonths: false, notYet: {} });
   const st = checkState;
   const conf = cardConf(state.compte);
   let result = '';
@@ -2369,9 +2382,13 @@ function renderCheck() {
     <div class="list">${checkNotes().map((n) => `<button type="button" class="row" data-note="${n.id}"><span class="body"><span class="title">${esc(n.title)}</span>
       <span class="sub">${esc(n.body)}</span></span></button>`).join('')}</div>` : ''}
     <label class="field">Où en sera ton compte à la fin du mois ?</label>
-    <p class="hint">Recopie ce que ta banque affiche aujourd’hui : Kompte y ajoute les opérations prévues jusqu’au début du mois prochain.</p>
+    <p class="hint">Recopie ce que ta banque affiche (ou importe ton relevé : son solde est repris avec sa date) : Kompte y ajoute les opérations prévues jusqu’au début du mois prochain.</p>
     <label class="field" for="c-balance">Solde du compte (€)</label>
     <input class="input big" id="c-balance" inputmode="decimal" autocomplete="off" placeholder="0,00" value="${esc(st.bank)}">
+    <label class="field" for="c-bank-day">Ce solde est celui du</label>
+    <input class="input" type="date" id="c-bank-day" max="${todayIso()}" value="${checkBankDay()}">
+    ${checkBankDay() < todayIso() ? `<p class="hint">Solde du ${frDate(checkBankDay())} : les opérations de Kompte d’après cette date
+      (jusqu’à aujourd’hui) sont comptées comme pas encore passées à la banque.</p>` : ''}
     ${conf ? `<label class="field" for="c-card">En-cours carte à débit différé (€)</label>
     <input class="input big" id="c-card" inputmode="decimal" autocomplete="off" placeholder="achats pas encore prélevés" value="${esc(st.card)}">` : ''}
     <button type="button" class="primary wide" id="c-compare">Calculer</button>
@@ -2390,6 +2407,8 @@ function renderCheck() {
 /** Fin du mois : solde (et en-cours carte) tapés par l'utilisateur. */
 function compareBalance() {
   checkState.bank = ($('#c-balance') || { value: '' }).value.trim();
+  const day = ($('#c-bank-day') || { value: '' }).value;
+  checkState.bankDay = /^\d{4}-\d{2}-\d{2}$/.test(day) && day < todayIso() ? day : '';
   checkState.card = ($('#c-card') || { value: '' }).value.trim();
   const out = $('#c-projection');
   if (out) out.innerHTML = projectionHtml();
@@ -2400,7 +2419,11 @@ function prefillCheck(parsed) {
   const bal = parsed.balance;
   if (!bal || (bal.date || '') < addDays(todayIso(), -1)) return;
   const key = parsed.card ? 'card' : 'bank';
-  if (!checkState[key]) checkState[key] = amountText(parsed.card ? Math.abs(bal.cents) : bal.cents);
+  if (!checkState[key]) {
+    checkState[key] = amountText(parsed.card ? Math.abs(bal.cents) : bal.cents);
+    // Solde du compte daté du relevé (souvent la veille) : les opérations de Kompte d'après comptent comme à venir.
+    if (!parsed.card) checkState.bankDay = bal.date < todayIso() ? bal.date : '';
+  }
 }
 
 async function importBankFiles(list) {
@@ -5150,7 +5173,7 @@ document.addEventListener('click', async (event) => {
   if (adjAdd) {
     const p = currentProjection();
     const g = p && adjustGaps(p).find((x) => x.part === adjAdd.dataset.adjustAdd);
-    if (g) transactionSheet(null, { kind: g.kind, amount: g.amount, date: todayIso(), title: '', card: g.card,
+    if (g) transactionSheet(null, { kind: g.kind, amount: g.amount, date: checkBankDay(), title: '', card: g.card,
                                     heading: 'Ajouter l’opération oubliée' });
     return;
   }
