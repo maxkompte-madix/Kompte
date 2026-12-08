@@ -1,7 +1,7 @@
 // Service worker : l'appli s'ouvre instantanément (fichiers en cache) et se met à jour
 // en arrière-plan. Les données, elles, viennent toujours de Supabase.
-const CACHE = 'kompte-v101';
-const SHELL = ['./', 'index.html', 'style.css?v=101', 'app.js?v=101', 'manifest.webmanifest', 'icons/app-192.png',
+const CACHE = 'kompte-v102';
+const SHELL = ['./', 'index.html', 'style.css?v=102', 'app.js?v=102', 'manifest.webmanifest', 'icons/app-192.png',
   'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js'];
 
 self.addEventListener('install', (event) => {

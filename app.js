@@ -588,10 +588,19 @@ function cardSettings() {
       const cutoff = Number(c.cutoff), debit = Number(c.debit);
       if (!Number.isInteger(cutoff) || !Number.isInteger(debit) || cutoff < 1 || cutoff > 28 || debit < 1 || debit > 31) continue;
       map[compte] = { enabled: c.enabled !== false, cutoff, debit,
-                      items: new Set((Array.isArray(c.items) ? c.items : []).map(Number)) };
+                      items: new Set((Array.isArray(c.items) ? c.items : []).map(Number)),
+                      groups: cardGroups(c.groups) };
     }
   }
   cardCache = { raw, map };
+  return map;
+}
+/** Montants fixes payés par la carte : {numéro: mois (AAAA-MM, mois civil de l'échéance) à partir duquel} (= card_groups du PC). */
+function cardGroups(raw) {
+  const map = new Map();
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const [id, since] of Object.entries(raw)) if (/^\d{4}-\d{2}$/.test(since) && Number(id)) map.set(Number(id), since);
+  }
   return map;
 }
 /** Réglage de la carte du compte, ou null s'il n'a pas de carte à débit différé. */
@@ -602,9 +611,15 @@ function cardConf(compteId) {
 /** Vrai pour une dépense payée avec la carte à débit différé de son compte. */
 function isCard(row) {
   // Achat, ou remboursement reçu sur la carte (revenu) : les deux passent au prochain prélèvement de la carte.
-  if (row.id < 0 || (row.kind !== 'Dépense' && row.kind !== 'Revenu')) return false;
+  if (row.kind !== 'Dépense' && row.kind !== 'Revenu') return false;
   const c = cardConf(row.compte_id);
-  return !!c && c.items.has(row.id);
+  if (!c) return false;
+  // Montant fixe payé par la carte (abonnement…) : id négatif = -numéro du montant fixe (= is_card du PC).
+  if (row.id < 0) {
+    const since = c.groups.get(-row.id); // seulement les échéances à partir du mois où il est passé sur la carte
+    return !!since && (row.month || '') >= since && !row.received && row.vers_compte_id == null;
+  }
+  return c.items.has(row.id);
 }
 /** Dernier jour du relevé carte qui contient cette date (le jour d'arrêté). */
 function cardCycleEnd(c, due) {
@@ -618,7 +633,7 @@ function cardDebit(c, due) {
   return debit > end ? debit : dueInMonth(nextMonth(end.slice(0, 7)), c.debit);
 }
 function deferredActive() {
-  return Object.values(cardSettings()).some((c) => c.enabled && c.items.size);
+  return Object.values(cardSettings()).some((c) => c.enabled && (c.items.size || c.groups.size));
 }
 
 /** Date où l'opération touche le solde : son échéance, ou pour un achat carte la date de prélèvement de son relevé. */
@@ -2468,6 +2483,17 @@ function cardWithItem(itemId, paid) {
   if (paid) items.add(itemId); else items.delete(itemId);
   return { ...raw, [state.compte]: { ...mine, items: [...items].sort((a, b) => a - b) } };
 }
+/** Le réglage « card » avec ce montant fixe payé par carte à partir du mois since (AAAA-MM), ou plus du tout (since null)
+    (= set_card_group du PC). */
+function cardWithGroup(groupId, since) {
+  const raw = (state.all.kv.card && typeof state.all.kv.card === 'object') ? state.all.kv.card : {};
+  const mine = raw[state.compte];
+  if (!mine) return null;
+  const groups = Object.fromEntries(cardGroups(mine.groups));
+  if ((groups[groupId] || null) === since) return null;
+  if (since) groups[groupId] = since; else delete groups[groupId];
+  return { ...raw, [state.compte]: { ...mine, groups } };
+}
 
 /** Résultat d'une ligne de note finissant par « = » : mêmes règles que quick_calc() du PC. */
 function quickCalc(line) {
@@ -2568,7 +2594,7 @@ function fixedEvents(start, end) {
         if (value > 0) {
           out.push({ row: { id: -g.id, title: g.title, category: g.category, kind: g.kind, frequency: 'Mensuelle',
                             installments: 1, base_amount: v.amount_cents, override, received: g.received,
-                            compte_id: g.compte_id, vers_compte_id: g.vers_compte_id }, due, planned, amount: value });
+                            compte_id: g.compte_id, vers_compte_id: g.vers_compte_id, month: ym }, due, planned, amount: value });
         }
       }
       ym = nextMonth(ym);
@@ -4031,7 +4057,7 @@ function renderFixed() {
   const due = new Map();
   for (const e of fixedEvents(...monthPeriod(currentMonth()))) {
     const key = `${-e.row.id}|${e.planned.slice(0, 7)}`;
-    if (e.row.kind === 'Dépense' && (e.planned > today || doneMap[key]) && !due.has(-e.row.id)) due.set(-e.row.id, { e, key, done: doneMap[key] });
+    if (e.row.kind === 'Dépense' && !isCard(e.row) && (e.planned > today || doneMap[key]) && !due.has(-e.row.id)) due.set(-e.row.id, { e, key, done: doneMap[key] });
   }
   const day = (iso) => `${+iso.slice(8, 10)} ${MONTHS[+iso.slice(5, 7) - 1]}`;
   const doneLine = (g) => {
@@ -4608,6 +4634,12 @@ async function saveFixed(group, f) {
   if (f.accountId !== null) await check(sb.from('fixed_savings_transfers').insert({ group_id: groupId, account_id: f.accountId }));
   await setPocketOf('groups', groupId, f.accountId === null ? null : f.pocket);
   await setSub(groupId, f.sub || null, true);
+  if (f.card !== undefined) {
+    // Cochée : carte à partir du mois choisi (déjà sur la carte avant : on garde le premier mois). Décochée : plus du tout.
+    const before = (cardConf(state.compte) || { groups: new Map() }).groups.get(groupId);
+    const value = cardWithGroup(groupId, f.card ? (before && before < f.start ? before : f.start) : null);
+    if (value) await saveCard(value);
+  }
 }
 
 function fixedSheet(group = null) {
@@ -4637,6 +4669,11 @@ function fixedSheet(group = null) {
       ${pocketField(group ? pocketsData().groups[group.id] : null)}
     </div>
     ${targetField(group ? group.vers_compte_id : null)}
+    ${cardConf(state.compte) ? `<label class="check" id="f-card-box"><input type="checkbox" id="f-card" data-auto="0"
+      ${group && cardConf(state.compte).groups.has(group.id) ? 'checked' : ''}>
+      <span id="f-card-text">${(group ? group.kind : 'Dépense') === 'Revenu' ? 'Remboursé sur la carte (débit différé)' : 'Payé par carte (débit différé)'}</span></label>
+    <p class="hint">Carte à débit différé : à partir du mois choisi plus bas, chaque échéance passe au prélèvement de la carte,
+      pas le jour même. Les mois d’avant ne changent pas.</p>` : ''}
     <div id="f-sub-box" data-initial="${group && subOf({ id: -group.id, category: group.category }) ? esc(subOf({ id: -group.id, category: group.category }).id) : ''}" hidden>
       <label class="field">Sous-catégorie (facultatif)</label>
       <div class="segmented sub" id="f-sub"></div>
@@ -4673,8 +4710,10 @@ function fixedSheet(group = null) {
     }
     const target = chosenTarget(form, accountId);
     const subOn = form.querySelector('#f-sub .on');
+    const cardBox = form.querySelector('#f-card');
     await saveFixed(group, { title, category: cat, kind: chosenKind, amount, start: start.slice(0, 7), day, accountId, target,
-                             pocket: accountId === null ? null : chosenPocket(form, amount), sub: subOn ? subOn.dataset.sub : null });
+                             pocket: accountId === null ? null : chosenPocket(form, amount), sub: subOn ? subOn.dataset.sub : null,
+                             card: cardBox ? cardBox.checked && accountId === null && target === null : undefined });
   });
   const form = $('#sheet-form');
   wirePickers(form);
