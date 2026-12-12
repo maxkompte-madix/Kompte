@@ -233,6 +233,8 @@ textarea.input { resize: vertical; font: inherit; font-size: 16px; line-height: 
 .budget .b-rest.over { color: var(--red); }
 .budget.sub .b-rest { font-size: 15px; }
 .budget small.b-spent { color: var(--muted); }
+.budget .b-out { font-weight: 700; font-size: 15px; color: var(--orange); white-space: nowrap; }
+.budget.outside { opacity: .9; }
 .pocket-split > span { display: flex; align-items: center; gap: 8px; }
 .pocket-split.sub > span { padding-left: 18px; color: var(--muted); }
 .pocket-edit.sub-edit { grid-template-columns: 1fr 40px; }

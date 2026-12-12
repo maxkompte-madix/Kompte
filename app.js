@@ -1296,16 +1296,51 @@ function budgetAdjust(ym, rows = budgetRowsBase(ym)) {
 function budgetRows(ym) {
   const rows = budgetRowsBase(ym);
   const adj = budgetAdjust(ym, rows);
-  if (!adj) return rows;
+  if (!adj) return budgetCapSubs(ym, rows);
   const cushions = reserveKeys();
-  const out = rows.map((r) => {
+  const out = budgetCapSubs(ym, rows.map((r) => {
     if (adj.factor >= 1 || cushions.has(r.key) || cushions.has(r.key.split('|')[0])) return r;
     const rest = Math.max(0, r.budget - (adj.all[r.key] || 0));
     const cut = rest - Math.floor(rest * adj.factor); // arrondi vers le bas : jamais plus que le disponible
     return cut > 0 ? { ...r, planned: r.budget, budget: r.budget - cut, adjusted: true } : r;
-  });
+  }));
   const spent = budgetSpent(ym)[LIBRE] || 0;
   out.push({ key: LIBRE, label: LIBRE, base: 0, carry: 0, budget: (adj.all[LIBRE] || 0) + adj.extra, spent, all: adj.all[LIBRE] || 0, auto: true, adj });
+  return out;
+}
+/** Sous-budgets cohérents avec leur catégorie (v104) : la somme des restes des sous-catégories ne dépasse jamais le reste de
+    la catégorie (sinon chaque reste baisse au prorata, arrondi vers le bas ; capped = vrai, planned = budget d'avant).
+    La ligne de la catégorie reçoit outside = {spent, all, names} : ses dépenses hors des sous-catégories budgétées
+    (sous-catégories sans budget, opérations sans sous-catégorie). */
+function budgetCapSubs(ym, rows) {
+  const all = budgetSpent(ym, true);
+  const spent = budgetSpent(ym);
+  const out = rows.map((r) => ({ ...r }));
+  for (const parent of out.filter((r) => !r.key.includes('|'))) {
+    const subs = out.filter((r) => r.key.startsWith(`${parent.key}|`));
+    if (!subs.length) continue;
+    const budgeted = new Set(subs.map((r) => r.key));
+    const outAll = (all[parent.key] || 0) - subs.reduce((t, r) => t + (all[r.key] || 0), 0);
+    const outSpent = (spent[parent.key] || 0) - subs.reduce((t, r) => t + (spent[r.key] || 0), 0);
+    if (outAll > 0) {
+      const names = subsOf(parent.key).filter((s) => !budgeted.has(`${parent.key}|${s.id}`) && all[`${parent.key}|${s.id}`] > 0).map((s) => s.name);
+      const tagged = subsOf(parent.key).reduce((t, s) => t + (all[`${parent.key}|${s.id}`] || 0), 0);
+      if ((all[parent.key] || 0) - tagged > 0) names.push('sans sous-catégorie');
+      parent.outside = { spent: Math.max(0, outSpent), all: outAll, names };
+    }
+    const room = Math.max(0, parent.budget - (all[parent.key] || 0));
+    const rests = subs.map((r) => Math.max(0, r.budget - (all[r.key] || 0)));
+    const total = rests.reduce((t, x) => t + x, 0);
+    if (total <= room) continue;
+    const factor = total > 0 ? room / total : 0;
+    subs.forEach((r, i) => {
+      const cut = rests[i] - Math.floor(rests[i] * factor);
+      if (cut <= 0) return;
+      if (r.planned === undefined) r.planned = r.budget;
+      r.budget -= cut;
+      r.capped = true;
+    });
+  }
   return out;
 }
 /** Crée la catégorie partagée « Libre » si elle n'existe pas (vrai si créée). */
@@ -1374,6 +1409,22 @@ function budgetTile(ym) {
 function budgetsSheet() {
   const ym = state.selected;
   const rows = budgetRows(ym);
+  // Ligne « Hors sous-budgets » après la dernière sous-catégorie de sa catégorie.
+  const outsideLine = (r) => {
+    const parentKey = r.key.split('|')[0];
+    if (!r.key.includes('|')) return '';
+    const next = rows[rows.indexOf(r) + 1];
+    if (next && next.key.startsWith(`${parentKey}|`)) return '';
+    const parent = rows.find((x) => x.key === parentKey);
+    const o = parent && parent.outside;
+    if (!o) return '';
+    const planned = o.all - o.spent;
+    return `<div class="budget sub outside">
+        <div class="pocket-line"><span>↳ Hors sous-budgets</span><span class="b-out">${euro(o.all)}</span></div>
+        <small class="b-spent">${o.names.length ? esc(o.names.join(', ')) : 'Dépenses sans budget à elles'}${planned > 0 ? ` · dont ${euro(planned)} prévu${planned >= 2 ? 's' : ''}` : ''}</small>
+        <small class="b-spent">Pris sur le budget de ${esc(parent.label)} : donne-leur un budget pour mieux répartir.</small>
+      </div>`;
+  };
   const keys = reserveKeys();
   const lines = rows.map((r) => {
     const rest = r.budget - r.all;
@@ -1383,9 +1434,10 @@ function budgetsSheet() {
           <span class="b-rest ${rest < 0 ? 'over' : ''}">${rest < 0 ? `Dépassé de ${euro(-rest)}` : `Reste ${euro(rest)}`}</span></div>
         ${budgetBar(r.spent, r.budget)}
         <small class="b-spent">Dépensé ${euro(r.spent)} sur ${euro(r.budget)}${planned > 0 ? ` · ${euro(planned)} prévu${planned >= 2 ? 's' : ''}` : ''}${r.carry ? ` · dont report ${euro(r.carry)}` : ''}</small>
-        ${r.adjusted ? `<small class="b-adjust">${euro(r.planned)} → ${euro(r.budget)} (ajusté au reste du compte)</small>` : ''}
+        ${r.adjusted || r.capped ? `<small class="b-adjust">${euro(r.planned)} → ${euro(r.budget)} (${r.capped
+          ? `limité à ce qui reste dans ${esc(budgetLabel(r.key.split('|')[0]))}${r.adjusted ? ' et au reste du compte' : ''}` : 'ajusté au reste du compte'})</small>` : ''}
         ${r.auto ? `<small class="b-adjust">${libreText(r.adj)}</small>` : ''}
-      </div>`;
+      </div>${outsideLine(r)}`;
   }).join('');
   openSheet(`
     <h3>Budgets · ${monthLabel(ym)}</h3>
