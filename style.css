@@ -229,6 +229,10 @@ textarea.input { resize: vertical; font: inherit; font-size: 16px; line-height: 
 .budget .pocket-line > span:first-child { display: flex; align-items: center; gap: 8px; }
 .budget small.b-adjust { display: block; color: var(--orange); font-size: 12px; margin-top: 2px; }
 .budget small { display: block; margin-top: 4px; font-size: 12px; }
+.budget .b-rest { font-weight: 700; font-size: 17px; color: var(--green); white-space: nowrap; }
+.budget .b-rest.over { color: var(--red); }
+.budget.sub .b-rest { font-size: 15px; }
+.budget small.b-spent { color: var(--muted); }
 .pocket-split > span { display: flex; align-items: center; gap: 8px; }
 .pocket-split.sub > span { padding-left: 18px; color: var(--muted); }
 .pocket-edit.sub-edit { grid-template-columns: 1fr 40px; }

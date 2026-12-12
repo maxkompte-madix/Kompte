@@ -1380,16 +1380,16 @@ function budgetsSheet() {
     const planned = r.all - r.spent;
     return `<div class="budget ${r.key.includes('|') ? 'sub' : ''}">
         <div class="pocket-line"><span>${r.key.includes('|') ? '↳ ' + esc(r.label) : catIcon(r.key) + esc(r.label)}${keys.has(r.key) ? ' <span class="tag-cushion">🛟 de côté</span>' : ''}</span>
-          <span>${euro(r.spent)} <span class="pct">/ ${euro(r.budget)}</span></span></div>
+          <span class="b-rest ${rest < 0 ? 'over' : ''}">${rest < 0 ? `Dépassé de ${euro(-rest)}` : `Reste ${euro(rest)}`}</span></div>
         ${budgetBar(r.spent, r.budget)}
-        <small style="color:var(${rest < 0 ? '--red' : '--muted'})">${rest < 0 ? `Dépassé de ${euro(-rest)}` : `Reste ${euro(rest)}`}${planned > 0 ? ` · ${euro(planned)} prévu${planned > 100 ? 's' : ''}` : ''}${r.carry ? ` · dont report ${euro(r.carry)}` : ''}</small>
+        <small class="b-spent">Dépensé ${euro(r.spent)} sur ${euro(r.budget)}${planned > 0 ? ` · ${euro(planned)} prévu${planned >= 2 ? 's' : ''}` : ''}${r.carry ? ` · dont report ${euro(r.carry)}` : ''}</small>
         ${r.adjusted ? `<small class="b-adjust">${euro(r.planned)} → ${euro(r.budget)} (ajusté au reste du compte)</small>` : ''}
         ${r.auto ? `<small class="b-adjust">${libreText(r.adj)}</small>` : ''}
       </div>`;
   }).join('');
   openSheet(`
     <h3>Budgets · ${monthLabel(ym)}</h3>
-    <p class="hint" style="text-align:center">Dépenses déjà passées ce mois-ci, comparées à ton budget ; le reste retire aussi les dépenses prévues.
+    <p class="hint" style="text-align:center">En gros : ce qu’il te reste à dépenser dans chaque budget (dépenses passées et prévues déjà retirées). En dessous : ce qui est déjà dépensé.
       Ce qui n'est pas dépensé s'ajoute au mois suivant (report).${ym === currentMonth() && libreCategory()
         ? '<br>Les budgets suivent le reste du compte : le surplus va dans « Libre » ; s’il manque de l’argent, « Libre » est vidé puis chaque budget baisse.' : ''}</p>
     ${lines || '<p class="empty">Aucun budget défini.</p>'}
