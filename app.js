@@ -4636,6 +4636,49 @@ function wirePickers(form, split = false) {
   refreshAccount();
 }
 
+/** Case « Payer en plusieurs fois » du formulaire de transaction : nombre de mensualités et aperçu des échéances
+    (mêmes montants que occurrences() : les premières prennent les centimes en trop). Dépenses seulement, hors épargne. */
+function wireSplit(form, split) {
+  const box = form.querySelector('#f-split'), boxLine = form.querySelector('#f-split-box');
+  const countBox = form.querySelector('#f-count-box'), count = form.querySelector('#f-count');
+  const hint = form.querySelector('#f-split-hint'), dateLabel = form.querySelector('#f-date-label');
+  const refresh = () => {
+    const k = form.querySelector('#f-kind .on').dataset.kind;
+    const c = form.querySelector('#cats .on').dataset.cat;
+    boxLine.hidden = !split && (k !== 'Dépense' || isSavings(c, k));
+    const on = box.checked && !boxLine.hidden;
+    countBox.hidden = !on;
+    dateLabel.textContent = on ? 'Date du premier paiement' : 'Date';
+    form.querySelector('#f-amount-label').textContent = on ? 'Montant total (€)' : 'Montant (€)';
+    const n = Number(count.value.trim());
+    form.querySelectorAll('#f-count-quick button').forEach((b) => b.classList.toggle('on', +b.dataset.count === n));
+    if (!on) return;
+    let total = null;
+    try { total = positiveCents(form.querySelector('#f-amount').value); } catch (e) { total = null; }
+    const first = form.querySelector('#f-date').value;
+    if (!Number.isInteger(n) || n < 2 || n > 120) { hint.textContent = 'Entre 2 et 120 mensualités.'; return; }
+    if (!total || !/^\d{4}-\d{2}-\d{2}$/.test(first)) { hint.textContent = 'Saisis le montant total et la date du premier paiement.'; return; }
+    if (n > total) { hint.textContent = 'Montant trop faible pour ce nombre de mensualités.'; return; }
+    const q = Math.floor(total / n), rem = total % n;
+    const last = monthShift(first, n - 1);
+    hint.textContent = rem
+      ? `${n} mensualités : ${euro(q + 1)} le ${frDate(first)}${rem > 1 ? ` (${rem} premières)` : ''}, puis ${euro(q)}, chaque mois jusqu’au ${frDate(last)}. Le montant saisi est le total.`
+      : `${n} × ${euro(q)}, du ${frDate(first)} au ${frDate(last)}, même jour chaque mois. Le montant saisi est le total.`;
+  };
+  form.querySelector('#f-count-quick').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-count]');
+    if (!b) return;
+    count.value = b.dataset.count;
+    refresh();
+  });
+  box.addEventListener('change', refresh);
+  for (const id of ['#f-count', '#f-amount', '#f-date']) form.querySelector(id).addEventListener('input', refresh);
+  form.querySelector('#f-date').addEventListener('change', refresh);
+  form.querySelector('#f-kind').addEventListener('click', () => setTimeout(refresh));
+  form.querySelector('#cats').addEventListener('click', () => setTimeout(refresh));
+  refresh();
+}
+
 // --------------------------------------------- montants fixes (mêmes règles que kompte.py)
 function fixedHistory(groupId) {
   return state.data.fixed_versions.filter((v) => v.group_id === groupId)
@@ -4875,6 +4918,8 @@ function stopFixedSheet(group) {
 function transactionSheet(item, preset = null) {
   const editing = !!item;
   const split = editing && item.installments > 1;
+  // Paiement en plusieurs fois : dépense ponctuelle découpée en mensualités (même jour chaque mois, = kompte.py).
+  const canSplit = !editing || item.frequency === 'Unique';
   const transfer = editing ? state.data.savings_transfers.find((t) => t.item_id === item.id)
     : (preset && preset.account ? { account_id: preset.account } : null);
   const kind = editing ? item.kind : (preset && preset.kind) || 'Dépense';
@@ -4882,7 +4927,7 @@ function transactionSheet(item, preset = null) {
     || (categories().find((c) => c.name === 'Alimentation') || categories()[0]).name;
   const html = `
     <h3>${editing ? 'Modifier la transaction' : (preset && preset.heading) || 'Nouvelle transaction'}</h3>
-    <label class="field" for="f-amount">Montant (€)</label>
+    <label class="field" for="f-amount" id="f-amount-label">${split ? 'Montant total (€)' : 'Montant (€)'}</label>
     <input class="input big" id="f-amount" inputmode="decimal" autocomplete="off" value="${editing ? amountText(item.total_cents) : preset && preset.amount ? amountText(preset.amount) : ''}">
     <label class="field" for="f-title">Description</label>
     <input class="input" id="f-title" autocomplete="off" value="${editing ? esc(item.title) : esc((preset && preset.title) || '')}">
@@ -4906,10 +4951,16 @@ function transactionSheet(item, preset = null) {
     ${cardConf(state.compte) ? `<label class="check" id="f-card-box"><input type="checkbox" id="f-card" data-auto="${editing || (preset && preset.card !== undefined) ? 0 : 1}"
       ${(editing ? cardConf(state.compte).items.has(item.id) : preset && preset.card !== undefined ? preset.card : kind === 'Dépense') ? 'checked' : ''}>
       <span id="f-card-text">${kind === 'Revenu' ? 'Remboursé sur la carte (débit différé)' : 'Payé par carte (débit différé)'}</span></label>` : ''}
-    <label class="field" for="f-date">${split ? 'Date du premier paiement' : 'Date'}</label>
+    ${canSplit ? `<label class="check" id="f-split-box"><input type="checkbox" id="f-split" ${split ? 'checked' : ''}>
+      <span>Payer en plusieurs fois</span></label>` : ''}
+    <label class="field" for="f-date" id="f-date-label">${split ? 'Date du premier paiement' : 'Date'}</label>
     <input class="input" id="f-date" type="date" value="${editing ? item.first_date : (preset && preset.date) || todayIso()}">
-    ${split ? `<label class="field" for="f-count">Nombre de mensualités</label>
-      <input class="input" id="f-count" inputmode="numeric" value="${item.installments}">` : ''}
+    ${canSplit ? `<div id="f-count-box" ${split ? '' : 'hidden'}>
+      <label class="field" for="f-count">Nombre de mensualités</label>
+      <div class="segmented" id="f-count-quick">${[2, 3, 4, 10].map((k) => `<button type="button" data-count="${k}">${k} fois</button>`).join('')}</div>
+      <input class="input" id="f-count" inputmode="numeric" value="${split ? item.installments : 3}">
+      <p class="hint" id="f-split-hint"></p>
+    </div>` : ''}
     ${editing && item.frequency !== 'Unique' ? `<p class="hint">Répétition : ${esc(item.frequency)}</p>` : ''}
     <p class="error-text"></p>
     <div class="actions">
@@ -4927,11 +4978,13 @@ function transactionSheet(item, preset = null) {
     const kindValue = form.querySelector('#f-kind .on').dataset.kind;
     const catValue = form.querySelector('#cats .on').dataset.cat;
     let n = 1;
-    if (split) {
+    const splitBox = form.querySelector('#f-split');
+    if (splitBox && splitBox.checked && !form.querySelector('#f-split-box').hidden) {
       n = Number(form.querySelector('#f-count').value.trim());
       if (!Number.isInteger(n)) throw new Error('Nombre de mensualités : saisis un nombre entier.');
       if (n < 2 || n > 120) throw new Error('Nombre de mensualités : entre 2 et 120.');
       if (n > total) throw new Error('Montant trop faible pour ce nombre de mensualités.');
+      if (kindValue !== 'Dépense' && !split) throw new Error('Seule une dépense peut être payée en plusieurs fois.');
     }
     let accountId = null;
     if (isSavings(catValue, kindValue)) {
@@ -4956,7 +5009,7 @@ function transactionSheet(item, preset = null) {
       if (cardBox) { const value = cardWithItem(item.id, paidByCard); if (value) await saveCard(value); }
     } else {
       const id = newId();
-      await check(sb.from('items').insert({ id, compte_id: state.compte, ...fields, installments: 1, frequency: 'Unique', created_at: utcStamp() }));
+      await check(sb.from('items').insert({ id, compte_id: state.compte, ...fields, installments: n, frequency: 'Unique', created_at: utcStamp() }));
       if (accountId !== null) await check(sb.from('savings_transfers').insert({ item_id: id, account_id: accountId }));
       if (pocketSplit !== null) await setPocketOf('items', id, pocketSplit);
       if (sub) await setSub(id, sub);
@@ -4966,6 +5019,7 @@ function transactionSheet(item, preset = null) {
 
   const form = $('#sheet-form');
   wirePickers(form, split);
+  if (canSplit) wireSplit(form, split);
   const del = form.querySelector('#f-delete');
   if (del) {
     // Appui long obligatoire (évite de supprimer par erreur) : l'appui long remplace la confirmation.
