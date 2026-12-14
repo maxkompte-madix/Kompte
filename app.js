@@ -3005,11 +3005,9 @@ function renderMenu() {
       : `<button type="button" class="hero menu-hero" data-go="dashboard"><small>SOLDE ACTUEL</small>
           <strong>${euro(balance)}</strong><span>Touche pour le détail du mois ›</span></button>`;
   const notes = state.data.notes.length;
+  // Mon mois, Opérations et Épargne sont dans la barre du bas : pas de tuile en double (v107).
   const tiles = [
-    ['dashboard', '📊', 'Mon mois', 'Solde, ce qui reste, bilan', 'pink'],
-    ['transactions', '📋', 'Opérations', 'Toutes les dépenses du mois', 'lilac'],
     ['fixed', '🔁', 'Montants fixes', 'Loyer, salaire, abonnements', 'peach'],
-    ['savings', '🐷', 'Épargne', 'Livrets et poches', 'mint'],
     ['cash', '💶', 'Suivi des espèces', 'Retraits et porte-monnaie', 'peach'],
     ['sheet:budgets', '🎯', 'Budgets', 'Combien dépenser par catégorie', 'sky'],
     ['sheet:spending', '🍩', 'Répartition', 'Où part mon argent', 'rose'],
@@ -3022,13 +3020,13 @@ function renderMenu() {
     ${joke}
     ${summaryCard}
     ${nextMonthCard(balance)}
-    ${roundupCard()}
-    ${cashHomeCard()}
     <button type="button" class="primary wide menu-add" id="m-add">＋ Ajouter une dépense ou une rentrée</button>
     <div class="tiles">${tiles.map(([go, icon, title, text, color]) => `
       <button type="button" class="tile t-${color}" data-go="${go}">
-        <span class="ico">${icon}</span><b>${esc(title)}</b><span class="d">${esc(text)}</span>
+        <span class="ico">${icon}</span><span class="tx"><b>${esc(title)}</b><span class="d">${esc(text)}</span></span>
       </button>`).join('')}</div>
+    ${roundupCard()}
+    ${cashHomeCard()}
     ${prefs().help ? '<p class="note" style="text-align:center">Pour revenir ici : touche le logo en haut à gauche, ou 🏠 en bas.</p>' : ''}`;
   const reminder = $('#sheet').hidden ? payReminder() : null;
   if (reminder) paySheet(reminder);
@@ -4550,13 +4548,27 @@ function closeSheet() {
   for (const key of Object.keys(form.dataset)) delete form.dataset[key];
 }
 
-function categoryPicker(selected, only = false) {
+function categoryPicker(selected, only = false, frequent = false) {
   // only : une seule catégorie affichée (dépense saisie depuis Suivi des espèces).
+  // frequent (v107, formulaire de transaction) : les 6 catégories les plus utilisées du compte (120 derniers jours,
+  // + la catégorie choisie) d'abord, les autres repliées sous « Autres catégories ». Rien ne disparaît.
   const one = only ? categories().filter((c) => c.name === selected) : [];
   const list = one.length ? one : categories();
-  return `<div class="cats" id="cats">${list.map((c) =>
-    `<button type="button" data-cat="${esc(c.name)}" class="${c.name === selected ? 'on' : ''}" style="--c:${c.color}">
-       ${catIcon(c.name)}<span>${esc(c.name)}</span></button>`).join('')}</div>`;
+  const btn = (c) => `<button type="button" data-cat="${esc(c.name)}" class="${c.name === selected ? 'on' : ''}" style="--c:${c.color}">
+       ${catIcon(c.name)}<span>${esc(c.name)}</span></button>`;
+  if (!frequent || one.length || list.length <= 8) return `<div class="cats" id="cats">${list.map(btn).join('')}</div>`;
+  const since = addDays(todayIso(), -120);
+  const uses = {};
+  for (const it of state.data.items) if (it.first_date >= since) uses[it.category] = (uses[it.category] || 0) + 1;
+  const ranked = list.filter((c) => uses[c.name]).sort((a, b) => uses[b.name] - uses[a.name]).slice(0, 6);
+  const sel = list.find((c) => c.name === selected);
+  if (sel && !ranked.includes(sel)) ranked.push(sel);
+  const top = list.filter((c) => ranked.includes(c)); // ordre habituel des catégories, plus facile à retrouver
+  const rest = list.filter((c) => !ranked.includes(c));
+  if (!top.length || !rest.length) return `<div class="cats" id="cats">${list.map(btn).join('')}</div>`;
+  return `<div class="cats" id="cats">${top.map(btn).join('')}
+    <button type="button" class="cats-more" data-more aria-expanded="false">Autres catégories (${rest.length}) ▾</button>
+    <div class="cats cats-rest" hidden>${rest.map(btn).join('')}</div></div>`;
 }
 
 function accountOptions(selectedId) {
@@ -4631,9 +4643,17 @@ function wirePickers(form, split = false) {
   const cardBox = form.querySelector('#f-card');
   if (cardBox) cardBox.addEventListener('change', () => { cardBox.dataset.auto = '0'; });
   form.querySelector('#cats').addEventListener('click', (e) => {
+    const more = e.target.closest('[data-more]');
+    if (more) {
+      const rest = form.querySelector('#cats .cats-rest');
+      rest.hidden = !rest.hidden;
+      more.setAttribute('aria-expanded', String(!rest.hidden));
+      more.textContent = rest.hidden ? more.textContent.replace('▴', '▾') : more.textContent.replace('▾', '▴');
+      return;
+    }
     const b = e.target.closest('button[data-cat]');
     if (!b) return;
-    form.querySelectorAll('#cats button').forEach((x) => x.classList.toggle('on', x === b));
+    form.querySelectorAll('#cats button[data-cat]').forEach((x) => x.classList.toggle('on', x === b));
     refreshAccount();
   });
   refreshAccount();
@@ -4933,16 +4953,16 @@ function transactionSheet(item, preset = null) {
   const html = `
     <h3>${editing ? 'Modifier la transaction' : (preset && preset.heading) || 'Nouvelle transaction'}</h3>
     <label class="field" for="f-amount" id="f-amount-label">${split ? 'Montant total (€)' : 'Montant (€)'}</label>
-    <input class="input big" id="f-amount" inputmode="decimal" autocomplete="off" value="${editing ? amountText(item.total_cents) : preset && preset.amount ? amountText(preset.amount) : ''}">
+    <input class="input big" id="f-amount" inputmode="decimal" autocomplete="off" placeholder="0,00" value="${editing ? amountText(item.total_cents) : preset && preset.amount ? amountText(preset.amount) : ''}">
     <label class="field" for="f-title">Description</label>
-    <input class="input" id="f-title" autocomplete="off" value="${editing ? esc(item.title) : esc((preset && preset.title) || '')}">
+    <input class="input" id="f-title" autocomplete="off" placeholder="Ex. : Courses Leclerc" value="${editing ? esc(item.title) : esc((preset && preset.title) || '')}">
     <label class="field">Type</label>
     <div class="segmented" id="f-kind">
       <button type="button" data-kind="Dépense" class="${kind === 'Dépense' ? 'on' : ''}" ${split ? 'disabled' : ''}>Dépense</button>
       <button type="button" data-kind="Revenu" class="${kind === 'Revenu' ? 'on' : ''}" ${split ? 'disabled' : ''}>Revenu</button>
     </div>
     <label class="field">Catégorie</label>
-    ${categoryPicker(cat, cashOnly)}
+    ${categoryPicker(cat, cashOnly, true)}
     <div id="f-account-box" hidden>
       <label class="field" for="f-account" id="f-account-label">Compte épargne destinataire</label>
       <select class="input" id="f-account">${accountOptions(transfer ? transfer.account_id : null)}</select>
