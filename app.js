@@ -3453,7 +3453,7 @@ function cashClick(t) {
   if (t.closest('#c-spend')) {
     ensureCashSetup().then(() => {
       const cat = cashCategory();
-      transactionSheet(null, { category: cat ? cat.name : CASH_CAT, heading: 'Dépense en espèces' });
+      transactionSheet(null, { category: cat ? cat.name : CASH_CAT, heading: 'Dépense en espèces', cashOnly: true });
     }).catch((e) => alertCash(e.message));
     return true;
   }
@@ -4550,8 +4550,11 @@ function closeSheet() {
   for (const key of Object.keys(form.dataset)) delete form.dataset[key];
 }
 
-function categoryPicker(selected) {
-  return `<div class="cats" id="cats">${categories().map((c) =>
+function categoryPicker(selected, only = false) {
+  // only : une seule catégorie affichée (dépense saisie depuis Suivi des espèces).
+  const one = only ? categories().filter((c) => c.name === selected) : [];
+  const list = one.length ? one : categories();
+  return `<div class="cats" id="cats">${list.map((c) =>
     `<button type="button" data-cat="${esc(c.name)}" class="${c.name === selected ? 'on' : ''}" style="--c:${c.color}">
        ${catIcon(c.name)}<span>${esc(c.name)}</span></button>`).join('')}</div>`;
 }
@@ -4919,7 +4922,9 @@ function transactionSheet(item, preset = null) {
   const editing = !!item;
   const split = editing && item.installments > 1;
   // Paiement en plusieurs fois : dépense ponctuelle découpée en mensualités (même jour chaque mois, = kompte.py).
-  const canSplit = !editing || item.frequency === 'Unique';
+  // Dépense en espèces (bouton de Suivi des espèces) : seule la catégorie « En espèce », ni carte ni mensualités.
+  const cashOnly = !editing && !!(preset && preset.cashOnly);
+  const canSplit = !cashOnly && (!editing || item.frequency === 'Unique');
   const transfer = editing ? state.data.savings_transfers.find((t) => t.item_id === item.id)
     : (preset && preset.account ? { account_id: preset.account } : null);
   const kind = editing ? item.kind : (preset && preset.kind) || 'Dépense';
@@ -4937,7 +4942,7 @@ function transactionSheet(item, preset = null) {
       <button type="button" data-kind="Revenu" class="${kind === 'Revenu' ? 'on' : ''}" ${split ? 'disabled' : ''}>Revenu</button>
     </div>
     <label class="field">Catégorie</label>
-    ${categoryPicker(cat)}
+    ${categoryPicker(cat, cashOnly)}
     <div id="f-account-box" hidden>
       <label class="field" for="f-account" id="f-account-label">Compte épargne destinataire</label>
       <select class="input" id="f-account">${accountOptions(transfer ? transfer.account_id : null)}</select>
@@ -4948,7 +4953,7 @@ function transactionSheet(item, preset = null) {
       <div class="segmented sub" id="f-sub"></div>
     </div>
     ${targetField(editing ? item.vers_compte_id : null)}
-    ${cardConf(state.compte) ? `<label class="check" id="f-card-box"><input type="checkbox" id="f-card" data-auto="${editing || (preset && preset.card !== undefined) ? 0 : 1}"
+    ${cardConf(state.compte) && !cashOnly ? `<label class="check" id="f-card-box"><input type="checkbox" id="f-card" data-auto="${editing || (preset && preset.card !== undefined) ? 0 : 1}"
       ${(editing ? cardConf(state.compte).items.has(item.id) : preset && preset.card !== undefined ? preset.card : kind === 'Dépense') ? 'checked' : ''}>
       <span id="f-card-text">${kind === 'Revenu' ? 'Remboursé sur la carte (débit différé)' : 'Payé par carte (débit différé)'}</span></label>` : ''}
     ${canSplit ? `<label class="check" id="f-split-box"><input type="checkbox" id="f-split" ${split ? 'checked' : ''}>
