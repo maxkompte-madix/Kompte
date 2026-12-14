@@ -456,7 +456,7 @@ function themeHello(theme, evening) {
 /** Pages : nom affiché et petite aide en haut (masquable dans Réglages). */
 const PAGES = {
   menu: { label: 'Accueil' },
-  dashboard: { label: 'Mon mois', help: 'Ton mois en un coup d’œil. Touche une case pour voir le détail, ‹ › pour changer de mois, + pour ajouter une dépense.' },
+  dashboard: { label: 'Mon mois', help: 'Ton mois en un coup d’œil. Touche une case pour voir le détail, ‹ › pour changer de mois.' },
   transactions: { label: 'Opérations', help: 'Les dépenses et rentrées déjà passées du mois (📅 À venir pour voir les suivantes). Touche une ligne pour la modifier ; cherche un mot, filtre par catégorie ou change l’ordre des dates.' },
   fixed: { label: 'Montants fixes', help: 'Ce qui revient chaque mois (salaire, loyer, abonnements…). Touche une ligne pour la modifier, changer un seul mois ou l’arrêter.' },
   savings: { label: 'Épargne', help: 'Tes comptes d’épargne. « + Verser » ou « − Retirer » pour bouger de l’argent ; les poches le répartissent par projet.' },
@@ -1421,29 +1421,32 @@ function budgetsSheet() {
     const planned = o.all - o.spent;
     return `<div class="budget sub outside">
         <div class="pocket-line"><span>↳ Hors sous-budgets</span><span class="b-out">${euro(o.all)}</span></div>
-        <small class="b-spent">${o.names.length ? esc(o.names.join(', ')) : 'Dépenses sans budget à elles'}${planned > 0 ? ` · dont ${euro(planned)} prévu${planned >= 2 ? 's' : ''}` : ''}</small>
-        <small class="b-spent">Pris sur le budget de ${esc(parent.label)} : donne-leur un budget pour mieux répartir.</small>
+        <small class="b-spent">${o.names.length ? esc(o.names.join(', ')) : 'Sans budget à elles'}${planned > 0 ? ` · dont ${euro(planned)} prévu${planned >= 2 ? 's' : ''}` : ''} · pris sur ${esc(parent.label)}</small>
       </div>`;
   };
   const keys = reserveKeys();
   const lines = rows.map((r) => {
     const rest = r.budget - r.all;
     const planned = r.all - r.spent;
+    // v107 : barre et « Reste » de la même couleur, calculées sur passées + prévues (comme le reste).
+    const ratio = r.budget > 0 ? r.all / r.budget : r.all > 0 ? 2 : 0;
+    const tone = ratio > 1 ? 'over' : ratio >= 0.8 ? 'low' : '';
     return `<div class="budget ${r.key.includes('|') ? 'sub' : ''}">
         <div class="pocket-line"><span>${r.key.includes('|') ? '↳ ' + esc(r.label) : catIcon(r.key) + esc(r.label)}${keys.has(r.key) ? ' <span class="tag-cushion">🛟 de côté</span>' : ''}</span>
-          <span class="b-rest ${rest < 0 ? 'over' : ''}">${rest < 0 ? `Dépassé de ${euro(-rest)}` : `Reste ${euro(rest)}`}</span></div>
-        ${budgetBar(r.spent, r.budget)}
-        <small class="b-spent">Dépensé ${euro(r.spent)} sur ${euro(r.budget)}${planned > 0 ? ` · ${euro(planned)} prévu${planned >= 2 ? 's' : ''}` : ''}${r.carry ? ` · dont report ${euro(r.carry)}` : ''}</small>
-        ${r.adjusted || r.capped ? `<small class="b-adjust">${euro(r.planned)} → ${euro(r.budget)} (${r.capped
-          ? `limité à ce qui reste dans ${esc(budgetLabel(r.key.split('|')[0]))}${r.adjusted ? ' et au reste du compte' : ''}` : 'ajusté au reste du compte'})</small>` : ''}
+          <span class="b-rest ${tone}">${rest < 0 ? `Dépassé de ${euro(-rest)}` : `Reste ${euro(rest)}`}</span></div>
+        ${budgetBar(r.all, r.budget)}
+        <small class="b-spent">${euro(r.spent)} dépensés sur ${euro(r.budget)}${planned > 0 ? ` · ${euro(planned)} prévu${planned >= 2 ? 's' : ''}` : ''}</small>
+        ${r.adjusted || r.capped ? `<small class="b-adjust">Baissé de ${euro(r.planned - r.budget)} (${r.capped
+          ? `limite de ${esc(budgetLabel(r.key.split('|')[0]))}` : 'reste du compte'})</small>` : ''}
         ${r.auto ? `<small class="b-adjust">${libreText(r.adj)}</small>` : ''}
       </div>${outsideLine(r)}`;
   }).join('');
   openSheet(`
     <h3>Budgets · ${monthLabel(ym)}</h3>
-    <p class="hint" style="text-align:center">En gros : ce qu’il te reste à dépenser dans chaque budget (dépenses passées et prévues déjà retirées). En dessous : ce qui est déjà dépensé.
-      Ce qui n'est pas dépensé s'ajoute au mois suivant (report).${ym === currentMonth() && libreCategory()
-        ? '<br>Les budgets suivent le reste du compte : le surplus va dans « Libre » ; s’il manque de l’argent, « Libre » est vidé puis chaque budget baisse.' : ''}</p>
+    <details class="b-help"><summary>Comment lire cette page ?</summary>
+      <p class="hint">En gros, à droite : ce qu’il te reste à dépenser dans chaque budget (dépenses passées et prévues déjà retirées).
+      En dessous : ce qui est déjà dépensé. Ce qui n'est pas dépensé s'ajoute au mois suivant (report, compté dans le budget).${ym === currentMonth() && libreCategory()
+        ? '<br>Les budgets suivent le reste du compte : le surplus va dans « Libre » ; s’il manque de l’argent, « Libre » est vidé puis chaque budget baisse (« Baissé de … »).' : ''}</p></details>
     ${lines || '<p class="empty">Aucun budget défini.</p>'}
     <button type="button" class="primary wide" id="b-edit" style="margin-top:14px">${rows.length ? 'Modifier les budgets' : 'Définir mes budgets'}</button>
     <div class="actions"><button type="button" class="secondary" data-close>Fermer</button></div>`, async () => {});
@@ -2959,7 +2962,7 @@ function render() {
   }
   $('#switch').textContent = state.all.comptes.find((c) => c.id === state.compte).name;
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === state.tab));
-  $('#fab').hidden = state.tab !== 'dashboard'; // Transactions : lecture seule
+  $('#fab').hidden = true; // v107 : bouton « Ajouter » dans la page Mon mois (le + flottant cachait la case Budgets)
   if (state.tab === 'menu') renderMenu();
   else if (state.tab === 'transactions') renderTransactions();
   else if (state.tab === 'fixed') renderFixed();
@@ -3016,7 +3019,11 @@ function renderMenu() {
   ];
   if (state.all.comptes.length > 1) tiles.push(['switch', '👛', 'Changer de compte', 'Voir tous les comptes', 'lilac']);
   view.innerHTML = `
-    <div class="menu-head">${logoImg(state.compte, 'big')}<p class="menu-hello">${hello} !<small>${esc(compteName(state.compte))}</small></p>${SCENE[theme] ? SCENE[theme]() : ''}</div>
+    <div class="menu-head">${state.all.comptes.length > 1
+      // v107 : toucher la photo (ou l'initiale) du compte = changer de compte.
+      ? `<button type="button" class="menu-avatar" data-go="switch" aria-label="Changer de compte">${logoImg(state.compte, 'big')
+        || `<span class="logo big empty">${esc(compteName(state.compte).trim().slice(0, 1).toUpperCase())}</span>`}<span class="swap">⇄</span></button>`
+      : logoImg(state.compte, 'big')}<p class="menu-hello">${hello} !<small>${esc(compteName(state.compte))}${state.all.comptes.length > 1 ? ' · touche la photo pour changer' : ''}</small></p>${SCENE[theme] ? SCENE[theme]() : ''}</div>
     ${joke}
     ${summaryCard}
     ${nextMonthCard(balance)}
@@ -3628,20 +3635,46 @@ function transferNote(r) {
   return r.vers_compte_id ? `vers ${compteName(r.vers_compte_id)}` : '';
 }
 
-function eventRow(e) {
+/** Titre d'un jour dans une liste d'opérations (v107) : « Aujourd’hui », « Hier », « Samedi 12 décembre ». */
+const WEEKDAYS = ['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
+function dayLabel(iso) {
+  const today = todayIso();
+  if (iso === today) return 'Aujourd’hui';
+  if (iso === addDays(today, -1)) return 'Hier';
+  if (iso === addDays(today, 1)) return 'Demain';
+  const wd = WEEKDAYS[new Date(`${iso}T12:00:00Z`).getUTCDay()];
+  return `${wd} ${+iso.slice(8, 10)} ${MONTHS[+iso.slice(5, 7) - 1]}${iso.slice(0, 4) !== today.slice(0, 4) ? ` ${iso.slice(0, 4)}` : ''}`;
+}
+/** Opérations regroupées par jour (dans l'ordre donné), avec le total du jour. */
+function byDay(events, rowFn) {
+  let html = '', i = 0;
+  while (i < events.length) {
+    const day = events[i].due;
+    let j = i, net = 0;
+    while (j < events.length && events[j].due === day) { net += (events[j].row.kind === 'Revenu' ? 1 : -1) * events[j].amount; j += 1; }
+    html += `<p class="day-head"><span>${dayLabel(day)}</span><span>${net > 0 ? '+' : net < 0 ? '−' : ''}${euro(Math.abs(net))}</span></p>`
+      + events.slice(i, j).map(rowFn).join('');
+    i = j;
+  }
+  return html;
+}
+
+function eventRow(e, noDate = false) {
   const r = e.row;
-  let when = frDate(e.due);
+  let when = noDate === true ? '' : frDate(e.due);
   if (transferNote(r)) when += ` · ${transferNote(r)}`;
   if (r.id < 0) {
     when += ' · fixe';
     if (r.override !== null && r.override !== undefined) when += ' (modifié ce mois)';
   }
   if (subOf(r)) when += ` · ${subOf(r).name}`;
+  when = when.replace(/^ · /, '');
   const plus = r.kind === 'Revenu';
   return `<button type="button" class="row" data-item="${r.id}" data-due="${e.due}">
       ${catIcon(r.category)}
       <span class="body"><span class="title">${esc(r.title)}</span>
-        <span class="sub">${esc(when)} · ${esc(r.category)}</span></span>
+        <span class="sub">${noDate === true ? esc([r.category, when].filter(Boolean).join(' · '))
+          : `${when ? `${esc(when)} · ` : ''}${esc(r.category)}`}</span></span>
       <span class="amount ${plus ? 'plus' : 'minus'}">${plus ? '+' : '−'}${euro(e.amount)}</span>
     </button>`;
 }
@@ -3676,6 +3709,7 @@ function renderDashboard() {
         <em>le ${frDate(bank.date)}, une fois prélevés tous les achats carte déjà faits</em></span>` : ''}
     </button>
     ${isToday ? nextMonthCard(balance) : ''}
+    <button type="button" class="primary wide menu-add" id="d-add">＋ Ajouter une dépense ou une rentrée</button>
     <div class="monthbar">
       <button type="button" class="icon-btn" data-month="-1" aria-label="Mois précédent">‹</button>
       <span class="label">${monthLabel(ym)}</span>
@@ -3685,7 +3719,7 @@ function renderDashboard() {
     ${isToday ? '' : '<p style="text-align:center;margin:-6px 0 10px"><button type="button" class="chip" id="today">Revenir à aujourd’hui</button></p>'}
     <div class="metrics">
       ${metric('Revenus prévus ›', bilanParts(ym).fixedIn, 'var(--green)', 'incomes')}
-      ${metric('Dépenses prévues ›', out - paid, 'var(--red)', 'upcoming')}
+      ${metric('Dépenses prévues ›', out - paid, out - paid > 0 ? 'var(--red)' : 'var(--muted)', 'upcoming')}
       ${metric('Déjà dépensé ›', paid, 'var(--text)', 'spending')}
       <button type="button" class="metric has-info" id="bilan"><small>Bilan du mois ›</small><b style="color:var(--blue)">${euro(income - out)}</b>
         ${first ? '<span class="carry" style="color:var(--muted)">Pas de report : 1er mois dans Kompte</span>'
@@ -3697,7 +3731,7 @@ function renderDashboard() {
     ${isToday ? roundupCard() : ''}
     <button type="button" class="notes-btn" id="notes">Notes${state.data.notes.length ? ` (${state.data.notes.length})` : ''}</button>
     <h2>Dernières opérations</h2>
-    <div class="list">${done.map(eventRow).join('') || '<p class="empty">Aucune opération passée ce mois-ci.</p>'}</div>
+    <div class="list">${byDay(done, (e) => eventRow(e, true)) || '<p class="empty">Aucune opération passée ce mois-ci.</p>'}</div>
     ${done.length ? '<p class="note">Toutes les opérations du mois : onglet Opérations.</p>' : ''}`;
   const reminder = $('#sheet').hidden ? payReminder() : null;
   if (reminder) paySheet(reminder);
@@ -3981,10 +4015,10 @@ function renderTransactions() {
     return `<button type="button" data-filter-cat="${esc(n)}" class="${chosen.includes(n) ? 'on' : ''}" style="--c:${c.color}">
        ${catIcon(n)}<span>${esc(n)}</span></button>`;
   }).join('')}</div>`;
-  const rows = shown.map((e) => {
+  const rowOf = (e) => {
     const r = e.row;
     const plus = r.kind === 'Revenu';
-    let details = `${r.category} · ${frDate(e.due)}`;
+    let details = r.category; // la date est dans le titre du jour (v107)
     if (transferNote(r)) details += ` · ${transferNote(r)}`;
     if (isCard(r)) details += ' · carte';
     if (subOf(r)) details += ` · ${subOf(r).name}`;
@@ -3999,7 +4033,8 @@ function renderTransactions() {
         <span class="body"><span class="title">${esc(r.title)}</span><span class="sub">${esc(details)}</span></span>
         <span class="amount ${plus ? 'plus' : 'minus'}">${plus ? '+' : '−'}${euro(e.amount)}</span>
       </button>`;
-  }).join('');
+  };
+  const rows = byDay(shown, rowOf);
   const month = MONTHS[+ym.slice(5, 7) - 1];
   const cardMode = state.cardOnly && !!cardConf(state.compte);
   const statements = cardMode ? cardStatements(ym, chosen, needle) : [];
@@ -5203,7 +5238,7 @@ document.addEventListener('click', async (event) => {
     if (state.compte === null) return;
     state.tab = 'menu'; window.scrollTo(0, 0); render(); return;
   }
-  if (t.closest('#m-add')) { transactionSheet(null); return; }
+  if (t.closest('#m-add, #d-add')) { transactionSheet(null); return; }
   if (cashClick(t)) return;
   if (t.closest('#roundup')) {
     if (roundupConf() && roundupConf().virtual) { toast('Épargne virtuelle : les arrondis restent sur le compte, rien à virer.'); return; }

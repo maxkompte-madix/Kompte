@@ -241,6 +241,8 @@ textarea.input { resize: vertical; font: inherit; font-size: 16px; line-height: 
 .budget small { display: block; margin-top: 4px; font-size: 12px; }
 .budget .b-rest { font-weight: 700; font-size: 17px; color: var(--green); white-space: nowrap; }
 .budget .b-rest.over { color: var(--red); }
+.budget .b-rest.low { color: var(--orange); }
+.budget.sub .bar { height: 6px; }
 .budget.sub .b-rest { font-size: 15px; }
 .budget small.b-spent { color: var(--muted); }
 .budget .b-out { font-weight: 700; font-size: 15px; color: var(--orange); white-space: nowrap; }
@@ -410,6 +412,19 @@ textarea.input { resize: vertical; font: inherit; font-size: 16px; line-height: 
 .btn-file { display: inline-block; cursor: pointer; }
 .menu-head { display: flex; align-items: center; gap: 12px; }
 .menu-head .logo { margin-top: 2px; }
+.menu-avatar { position: relative; flex: none; border: 0; padding: 0; background: transparent; border-radius: 50%; }
+.menu-avatar .logo { display: block; box-shadow: 0 0 0 2px var(--accent); }
+.menu-avatar .swap { position: absolute; right: -4px; bottom: -2px; width: 22px; height: 22px; border-radius: 50%;
+  display: grid; place-items: center; font-size: 12px; background: var(--accent); color: #fff; border: 2px solid var(--bg); }
+.menu-avatar:active { transform: scale(.94); }
+/* v107 : opérations regroupées par jour */
+.day-head { display: flex; justify-content: space-between; margin: 12px 4px 0; font-size: 13px; font-weight: 700; color: var(--soft); }
+.day-head:first-child { margin-top: 2px; }
+.day-head span:last-child { font-weight: 600; color: var(--muted); }
+/* v107 : aide repliée de la fenêtre Budgets */
+.b-help { margin: 2px 0 6px; }
+.b-help summary { color: var(--soft); font-size: 13px; cursor: pointer; }
+.b-help .hint { margin-top: 6px; }
 
 /* Poche d'arrondi « C'est l'arrondi que voilà ! » (accueil et Mon mois) */
 .roundup-card { display: flex; align-items: center; gap: 12px; width: 100%; margin: 10px 0 0; padding: 13px 15px;
